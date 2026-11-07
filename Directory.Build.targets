@@ -92,7 +92,6 @@
     <Error Condition="!Exists('$(NativePackDir)\0Harmony.dll')" Text="Release staging missing Harmony." />
     <Error Condition="!Exists('$(NativePackDir)\Info.json')" Text="Release staging missing Info.json." />
 
-    <!-- Create repo/bin/RailroaderModSettings_0.1.0.zip containing RailroaderModSettings/*. -->
     <ItemGroup>
       <OldNativeZips Include="$(NativePublishDir)\$(AssemblyName)_*.zip" />
     </ItemGroup>
