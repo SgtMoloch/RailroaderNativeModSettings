@@ -35,7 +35,7 @@ namespace RailroaderModSettings
             catch (Exception ex)
             {
                 LogError("Startup failed: " + ex);
-                _harmony?.UnpatchAll();
+                _harmony?.UnpatchAll(_harmony.Id);
                 _harmony = null;
                 _context = null;
             }
@@ -44,7 +44,7 @@ namespace RailroaderModSettings
         public void OnModUnload()
         {
             InGameSettingsWindow.Stop();
-            _harmony?.UnpatchAll();
+            _harmony?.UnpatchAll(_harmony.Id);
             _harmony = null;
             ManageModsSettingsPatch.ResetViewState();
             SettingsRegistry.Clear();
