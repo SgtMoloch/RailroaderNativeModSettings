@@ -7,6 +7,9 @@
   <ItemGroup>
     <GameAssembly Include="Railroader.Modding" />
     <GameAssembly Include="Railroader" />
+    <GameAssembly Include="Relay" />
+    <GameAssembly Include="AssetPack.Common" />
+    <GameAssembly Include="Newtonsoft.Json" />
     <GameAssembly Include="UnityEngine.CoreModule" />
     <GameAssembly Include="UnityEngine.TextRenderingModule" />
     <GameAssembly Include="UnityEngine.UI" />

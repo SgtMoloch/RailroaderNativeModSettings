@@ -55,6 +55,25 @@ namespace RailroaderModSettings
             return registration;
         }
 
+        internal static bool RegisterRelay(string modIdentifier, string displayName, RelaySettingsSchema schema)
+        {
+            if (Get(modIdentifier) != null)
+            {
+                Loader.LogError("Relay settings skipped for " + modIdentifier + ": settings are already registered.");
+                return false;
+            }
+
+            string root = Path.Combine(UserPaths.RailroaderDirectory, "ModSettings");
+            var registration = new SettingsRegistration(
+                modIdentifier, displayName, schema, Loader.LogError, root);
+            lock (SyncRoot)
+            {
+                Entries[modIdentifier] = registration;
+            }
+            NotifyRegistrationsChanged();
+            return true;
+        }
+
         public static void Unregister(string modIdentifier)
         {
             if (modIdentifier == null)

@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "settings": [
+    {
+      "key": "enable_branch",
+      "label": "Enable Branch Line",
+      "type": "bool",
+      "default": true,
+      "section": "Map Features",
+      "requiresReload": true
+    },
+    {
+      "key": "enable_yard",
+      "label": "Enable Extra Yard",
+      "type": "bool",
+      "default": false,
+      "section": "Map Features",
+      "requiresReload": true
+    },
+    {
+      "key": "max_trains",
+      "label": "Max Trains",
+      "type": "int",
+      "default": 8,
+      "min": 1,
+      "max": 20,
+      "step": 1,
+      "section": "Other Controls"
+    },
+    {
+      "key": "traffic_multiplier",
+      "label": "Traffic Multiplier",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 2.0,
+      "step": 0.1,
+      "precision": 1,
+      "section": "Other Controls"
+    },
+    {
+      "key": "yard_name",
+      "label": "Yard Name",
+      "type": "string",
+      "default": "Whittier",
+      "section": "Other Controls"
+    },
+    {
+      "key": "marker_color",
+      "label": "Marker Color",
+      "type": "color",
+      "default": "#FFAA33",
+      "section": "Other Controls"
+    }
+  ]
+}

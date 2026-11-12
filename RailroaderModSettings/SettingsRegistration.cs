@@ -5,6 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization.Json;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Model.Database;
 
 namespace RailroaderModSettings
 {
@@ -15,6 +18,8 @@ namespace RailroaderModSettings
         private readonly Action<string>? _onError;
         private readonly Type _settingsType;
         private readonly string _settingsFile;
+        private readonly IReadOnlyDictionary<string, object?>? _relayDefaults;
+        private JObject? _relaySavedJson;
 
         internal SettingsRegistration(
             string modIdentifier,
@@ -29,29 +34,92 @@ namespace RailroaderModSettings
             _settingsType = settingsType;
             _onChanged = onChanged;
             _onError = onError;
-            // Split the mod ID into an author folder and a JSON filename.
+            _settingsFile = GetSettingsFile(modIdentifier, settingsRoot);
+            Fields = DiscoverSettings(settingsType);
+            Values = CreateDefaults();
+            TryLoad();
+        }
+
+        internal SettingsRegistration(string modIdentifier, string displayName,
+            RelaySettingsSchema schema, Action<string>? onError, string settingsRoot)
+        {
+            ModIdentifier = modIdentifier;
+            DisplayName = displayName;
+            _settingsType = typeof(Dictionary<string, object>);
+            _onError = onError;
+            _relayDefaults = schema.Defaults;
+            IsMapMod = schema.IsMapMod;
+            _settingsFile = GetSettingsFile(modIdentifier, settingsRoot);
+            Fields = schema.Fields;
+            Values = CreateDefaults();
+            TryLoad();
+        }
+
+        private static string GetSettingsFile(string modIdentifier, string settingsRoot)
+        {
             int slash = modIdentifier.IndexOf('/');
             if (slash <= 0 || slash != modIdentifier.LastIndexOf('/') || slash == modIdentifier.Length - 1)
             {
                 throw new ArgumentException("Mod identifier must use author/mod-name format.", nameof(modIdentifier));
             }
-
             string author = MakeSafeFileName(modIdentifier.Substring(0, slash));
             string modName = MakeSafeFileName(modIdentifier.Substring(slash + 1));
-            _settingsFile = Path.Combine(settingsRoot, author, modName + ".json");
-
-            Fields = DiscoverSettings(settingsType);
-            Values = Activator.CreateInstance(settingsType)
-                ?? throw new InvalidOperationException("Unable to instantiate settings type: " + settingsType.FullName);
-            TryLoad();
+            return Path.Combine(settingsRoot, author, modName + ".json");
         }
 
+        private object CreateDefaults()
+        {
+            return _relayDefaults == null
+                ? (Activator.CreateInstance(_settingsType)
+                    ?? throw new InvalidOperationException("Unable to instantiate settings type: " + _settingsType.FullName))
+                : _relayDefaults.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        }
+
+        // Opt-in map reload action for Relay packs declaring mapMod in ModSettings.json.
+        public bool IsMapMod { get; }
         public string ModIdentifier { get; }
         public string DisplayName { get; }
         public object Values { get; }
         public string FilePath => _settingsFile;
         public string? LoadError { get; private set; }
         public IReadOnlyList<SettingField> Fields { get; }
+
+        // Dependency gating only applies to Relay-declared boolean settings.
+        // Saved values are left unchanged so re-enabling a requirement restores choices.
+        internal string? GetBlockingDependencyLabel(SettingField field)
+        {
+            if (field.DependsOnMod != null)
+            {
+                AssetPackManager? manager = AssetPackManager.Shared;
+                if (manager == null || !manager.OrderedPacks.Any(pack =>
+                    string.Equals(pack.Info.Identifier, field.DependsOnMod, StringComparison.OrdinalIgnoreCase)))
+                {
+                    string name = field.DependsOnMod;
+                    if (manager != null && manager.AvailablePacks.TryGetValue(field.DependsOnMod, out var available) &&
+                        !string.IsNullOrWhiteSpace(available.Info.Name))
+                    {
+                        name = available.Info.Name;
+                    }
+                    return "mod '" + name + "'";
+                }
+            }
+            if (field.DependsOn == null) return null;
+            SettingField? parent = Fields.FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, field.DependsOn, StringComparison.Ordinal));
+            if (parent == null) return null; // RelaySettingsSchema already validates this.
+            if (GetBlockingDependencyLabel(parent) != null ||
+                !(parent.GetValue(Values) is bool enabled && enabled))
+            {
+                return parent.Label;
+            }
+            return null;
+        }
+
+        internal object? ReadRelayValue(SettingField field)
+        {
+            return GetBlockingDependencyLabel(field) != null
+                ? false : field.GetValue(Values);
+        }
 
         private static string MakeSafeFileName(string modIdentifier)
         {
@@ -143,8 +211,7 @@ namespace RailroaderModSettings
 
             try
             {
-                object defaults = Activator.CreateInstance(_settingsType)
-                    ?? throw new InvalidOperationException("Unable to instantiate settings type: " + _settingsType.FullName);
+                object defaults = CreateDefaults();
                 return TrySet(fieldName, field.GetValue(defaults), out error);
             }
             catch (Exception ex)
@@ -163,8 +230,7 @@ namespace RailroaderModSettings
         public void ResetToDefaults(Func<SettingField, bool> include)
         {
             if (include == null) throw new ArgumentNullException(nameof(include));
-            object defaults = Activator.CreateInstance(_settingsType)
-                ?? throw new InvalidOperationException("Unable to instantiate settings type: " + _settingsType.FullName);
+            object defaults = CreateDefaults();
             // Reset in place, but roll everything back if saving fails.
             SettingField[] fields = Fields.Where(include).ToArray();
             Dictionary<SettingField, object?> oldValues = fields.ToDictionary(f => f, f => Snapshot(f.GetValue(Values)));
@@ -215,12 +281,31 @@ namespace RailroaderModSettings
 
             // Write a temp file first so a failed save doesn't truncate the old JSON.
             string temporaryFile = _settingsFile + ".tmp";
+            JObject? updatedRelayJson = null;
             try
             {
                 using (var stream = new FileStream(temporaryFile, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    var serializer = new DataContractJsonSerializer(_settingsType);
-                    serializer.WriteObject(stream, Values);
+                    if (_relayDefaults == null)
+                    {
+                        var serializer = new DataContractJsonSerializer(_settingsType);
+                        serializer.WriteObject(stream, Values);
+                    }
+                    else
+                    {
+                        JObject json = _relaySavedJson != null
+                            ? (JObject)_relaySavedJson.DeepClone() : new JObject();
+                        foreach (SettingField field in Fields)
+                        {
+                            json[field.Name] = JToken.FromObject(field.GetValue(Values)!);
+                        }
+                        using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), 1024, true))
+                        {
+                            writer.Write(json.ToString(Formatting.Indented));
+                            writer.Flush();
+                        }
+                        updatedRelayJson = json;
+                    }
                     stream.Flush(true);
                 }
 
@@ -232,6 +317,7 @@ namespace RailroaderModSettings
                 {
                     File.Move(temporaryFile, _settingsFile);
                 }
+                if (updatedRelayJson != null) _relaySavedJson = updatedRelayJson;
             }
             finally
             {
@@ -251,6 +337,35 @@ namespace RailroaderModSettings
 
             try
             {
+                if (_relayDefaults != null)
+                {
+                    JObject saved = JObject.Parse(File.ReadAllText(_settingsFile));
+                    _relaySavedJson = saved;
+                    foreach (SettingField field in Fields)
+                    {
+                        JToken? token = saved[field.Name];
+                        if (token == null) continue;
+                        try
+                        {
+                            if (!RelaySettingsSchema.HasExpectedTokenType(token, field.ValueType))
+                            {
+                                throw new FormatException("Unexpected JSON type.");
+                            }
+                            object? raw = token.ToObject(field.ValueType);
+                            if (!TryConvert(field, raw, out object? converted, out string? error))
+                            {
+                                throw new FormatException(error);
+                            }
+                            UpdateValue(field, converted);
+                        }
+                        catch (Exception ex)
+                        {
+                            _onError?.Invoke("Ignored invalid saved setting '" + field.Name + "' for "
+                                + ModIdentifier + ": " + ex.Message);
+                        }
+                    }
+                    return;
+                }
                 using (var stream = File.OpenRead(_settingsFile))
                 {
                     var serializer = new DataContractJsonSerializer(_settingsType);
@@ -407,7 +522,7 @@ namespace RailroaderModSettings
             }
         }
 
-        private static bool TryConvert(SettingField field, object? raw, out object? value, out string? error)
+        internal static bool TryConvert(SettingField field, object? raw, out object? value, out string? error)
         {
             value = null;
             error = null;
@@ -474,6 +589,10 @@ namespace RailroaderModSettings
                         throw new ArgumentOutOfRangeException(nameof(raw), "Value is outside the permitted range.");
                     }
 
+                    if (type == typeof(float) && (number > float.MaxValue || number < -float.MaxValue))
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(raw), "Value exceeds the supported float range.");
+                    }
                     if (type == typeof(int))
                     {
                         if (number != Math.Truncate(number))

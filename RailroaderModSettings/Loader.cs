@@ -30,6 +30,7 @@ namespace RailroaderModSettings
                 _harmony = new Harmony(context.ModIdentifier);
                 _harmony.PatchAll(Assembly.GetExecutingAssembly());
                 InGameSettingsWindow.Start();
+                RelaySettingsDiscovery.RegisterEnabledPacks();
                 LogInfo("Settings registry initialized.");
             }
             catch (Exception ex)

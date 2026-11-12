@@ -10,6 +10,7 @@ namespace RailroaderModSettings
         private readonly MemberInfo[] _path;
         private readonly FieldInfo? _field;
         private readonly PropertyInfo? _property;
+        private readonly string? _dynamicName;
 
         internal SettingField(IReadOnlyList<MemberInfo> parentPath, MemberInfo member,
             ModSettingAttribute metadata, string section, IReadOnlyList<ModSettingsGroupInfo> groups)
@@ -27,6 +28,18 @@ namespace RailroaderModSettings
             Name = string.Join(".", _path.Select(part => part.Name));
         }
 
+        internal SettingField(string name, Type type, ModSettingAttribute metadata)
+        {
+            Name = name;
+            ValueType = type;
+            Metadata = metadata;
+            Section = string.IsNullOrWhiteSpace(metadata.Section) ? "General" : metadata.Section;
+            Groups = Array.Empty<ModSettingsGroupInfo>();
+            _path = Array.Empty<MemberInfo>();
+            _dynamicName = name;
+            Member = null!;
+        }
+
         internal MemberInfo Member { get; }
         public ModSettingAttribute Metadata { get; }
         public string Name { get; }
@@ -34,6 +47,8 @@ namespace RailroaderModSettings
         public string Section { get; }
         public IReadOnlyList<ModSettingsGroupInfo> Groups { get; }
         public Type ValueType { get; }
+        internal string? DependsOn { get; set; }
+        internal string? DependsOnMod { get; set; }
 
         private object GetOwner(object root)
         {
@@ -57,11 +72,20 @@ namespace RailroaderModSettings
 
         public object? GetValue(object settings)
         {
+            if (_dynamicName != null)
+            {
+                return ((Dictionary<string, object?>)settings)[_dynamicName];
+            }
             return ReadMember(Member, GetOwner(settings));
         }
 
         internal void SetValue(object settings, object? value)
         {
+            if (_dynamicName != null)
+            {
+                ((Dictionary<string, object?>)settings)[_dynamicName] = value;
+                return;
+            }
             WriteMember(Member, GetOwner(settings), value);
         }
 

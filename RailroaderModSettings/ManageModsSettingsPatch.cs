@@ -202,6 +202,26 @@ namespace RailroaderModSettings
                     sectionBackground.raycastTarget = false;
                 }
 
+                if (registration.IsMapMod && MapReloadController.IsInSession)
+                {
+                    settingsBuilder.Spacer(10f);
+                    if (MapReloadController.CanReload)
+                    {
+                        settingsBuilder.HStack(hBuilder =>
+                        {
+                            hBuilder.ConfigureLayout(8f);
+                            hBuilder.AddLabel("<size=82%><color=#AAA69E>Save the railroad and reload its map with these settings.</color></size>")
+                                .FlexibleWidth();
+                            hBuilder.AddButtonCompact("Apply Map Changes", () =>
+                                MapReloadController.Request(registration)).Width(175f);
+                        });
+                    }
+                    else
+                    {
+                        settingsBuilder.AddLabel("<size=82%><color=#AAA69E>Map reload is available in single-player only.</color></size>");
+                    }
+                }
+
             });
             // The panel background shouldn't eat clicks meant for the controls.
             Image background = panel.gameObject.GetComponent<Image>()
@@ -361,7 +381,9 @@ namespace RailroaderModSettings
             {
                 hBuilder.ConfigureLayout(8f);
                 hBuilder.Spacer(12f); // inset rows beneath their section header
-                hBuilder.AddLabel(EscapeMarkup(field.Label)).FlexibleWidth();
+                string label = EscapeMarkup(field.Label);
+                if (field.Metadata.RequiresReload) label += " <size=75%><color=#AAA69E>(reload)</color></size>";
+                hBuilder.AddLabel(label).FlexibleWidth();
                 content(hBuilder);
             });
             AddTooltip(row, field);
@@ -456,13 +478,31 @@ namespace RailroaderModSettings
 
             if (type == typeof(bool))
             {
+                string? blockingDependency = registration.GetBlockingDependencyLabel(field);
+                bool isBlocked = blockingDependency != null;
                 RectTransform row = AddSettingRow(builder, field, hBuilder =>
                 {
+                    if (isBlocked)
+                    {
+                        hBuilder.AddLabel("<size=78%><color=#AAA69E>Requires " +
+                            EscapeMarkup(blockingDependency!) + "</color></size>").Width(190f);
+                    }
                     hBuilder.AddToggle(
-                        () => (bool)(field.GetValue(registration.Values) ?? false),
-                        value => ApplySetting(registration, field, value, onRebuild))
-                        .Width(30f);
+                        () => !isBlocked && (bool)(field.GetValue(registration.Values) ?? false),
+                        value =>
+                        {
+                            if (registration.GetBlockingDependencyLabel(field) == null)
+                            {
+                                ApplySetting(registration, field, value, onRebuild);
+                            }
+                        }).Width(30f);
                 });
+                if (isBlocked)
+                {
+                    CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
+                    group.interactable = false;
+                    group.alpha = 0.6f;
+                }
                 // Don't force 30px here; long labels were overlapping the next row.
                 LayoutElement rowHeight = row.GetComponent<LayoutElement>()
                     ?? row.gameObject.AddComponent<LayoutElement>();
@@ -585,9 +625,14 @@ namespace RailroaderModSettings
 
         private static void AddTooltip(RectTransform row, SettingField field)
         {
-            if (!string.IsNullOrWhiteSpace(field.Metadata.Tooltip))
+            string tooltip = field.Metadata.Tooltip;
+            if (field.Metadata.RequiresReload)
             {
-                row.Tooltip(field.Label, field.Metadata.Tooltip);
+                tooltip += (tooltip.Length > 0 ? "\n" : "") + "Takes effect when the map is reloaded.";
+            }
+            if (!string.IsNullOrWhiteSpace(tooltip))
+            {
+                row.Tooltip(field.Label, tooltip);
             }
         }
 

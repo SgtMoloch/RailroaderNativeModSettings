@@ -1,0 +1,13 @@
+{
+  "identifier": "sgtmoloch/relay-settings-smoke",
+  "version": "0.1.0",
+  "name": "Relay Settings Smoke Test",
+  "author": "Sgt Moloch",
+  "description": "Developer smoke test for Railroader Mod Settings Relay support.",
+  "dependencies": {
+    "required": [
+      "rr/game >=0.6.0",
+      "sgtmoloch/mod-settings"
+    ]
+  }
+}
