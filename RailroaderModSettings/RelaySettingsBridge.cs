@@ -8,7 +8,7 @@ using Relay.Native;
 
 namespace RailroaderModSettings
 {
-    // Experimental read-only bridge for pack-scoped Relay scripts.
+    // Read-only settings API for pack-scoped Relay scripts.
     [HarmonyPatch(typeof(ScriptInterpreterFactory), nameof(ScriptInterpreterFactory.CreatePackScopedBuilder))]
     internal static class RelaySettingsBridge
     {

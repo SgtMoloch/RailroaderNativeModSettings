@@ -115,6 +115,8 @@ namespace RailroaderModSettings
             return null;
         }
 
+        // Return an effective value, not necessarily the saved preference.
+        // An unavailable dependency makes a boolean read false without overwriting JSON.
         internal object? ReadRelayValue(SettingField field)
         {
             return GetBlockingDependencyLabel(field) != null

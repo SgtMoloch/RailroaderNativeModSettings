@@ -1,7 +1,6 @@
 using System;
 using System.Threading.Tasks;
 using HarmonyLib;
-using Cameras;
 using Game.Save;
 using Game.State;
 using Network;
@@ -13,10 +12,6 @@ namespace RailroaderModSettings
     // Save and reload through the game's normal single-player map loading path.
     internal static class MapReloadController
     {
-        // The native assembly remains loaded while Railroader unloads and reloads its mods.
-        private static CameraSelector.CameraIdentifier? _cameraToRestore;
-        private static StrategyCameraState? _strategyToRestore;
-        private static DateTime _restoreExpiresUtc;
         internal static bool IsInSession =>
             StateManager.Shared != null && StateManager.Shared.IsSessionReady;
 
@@ -59,23 +54,12 @@ namespace RailroaderModSettings
             {
                 StateManager state = StateManager.Shared;
                 SaveManager save = state.SaveManager;
-                PreserveCameraState();
                 if (!save.Save())
                 {
                     // Railroader presents its own save-failure message.
                     Loader.LogError("Map reload cancelled: railroad save failed.");
                     return;
                 }
-
-                // Keep the intended view available for the new camera's initialization.
-                // After startup would be too late: the player sees a visible snap.
-                CameraSelector.CameraIdentifier? camera = CameraSelector.shared?.CurrentCameraIdentifier;
-                _cameraToRestore = camera == CameraSelector.CameraIdentifier.Dispatcher
-                    ? CameraSelector.CameraIdentifier.Strategy : camera;
-                _strategyToRestore = _cameraToRestore == CameraSelector.CameraIdentifier.Strategy
-                    ? (PlayerPropertiesManager.Shared?.LocalStrategyCamera
-                       ?? CameraSelector.shared?.strategyCamera?.CaptureState()) : null;
-                _restoreExpiresUtc = DateTime.UtcNow.AddMinutes(5);
 
                 // Save() writes the primary slot, which might differ from a named save
                 // used to launch this session. It can also rename the railroad archive.
@@ -89,94 +73,32 @@ namespace RailroaderModSettings
                 GlobalGameManager.LoadSaveRefusal refusal = state.TryLoadSave(railroadPath, primarySlug);
                 if (refusal != GlobalGameManager.LoadSaveRefusal.None)
                 {
-                    _cameraToRestore = null;
-                    _strategyToRestore = null;
                     throw new InvalidOperationException("The game refused to reload the save: " + refusal + ".");
                 }
                 Loader.LogInfo("Reloading map after settings changes.");
             }
             catch (Exception ex)
             {
-                _cameraToRestore = null;
-                _strategyToRestore = null;
                 Loader.LogError("Could not reload map: " + ex);
                 ModalAlertController.PresentOkay("Map Reload Failed", ex.Message);
             }
         }
-
-        // Called immediately before the game's normal camera restoration, while
-        // CameraSelector.InitializeCameras is still setting up the new session.
-        internal static void PrepareCameraForInitialization()
-        {
-            if (!_cameraToRestore.HasValue) return;
-            if (DateTime.UtcNow > _restoreExpiresUtc)
-            {
-                _cameraToRestore = null;
-                _strategyToRestore = null;
-                return;
-            }
-
-            PlayerPropertiesManager properties = PlayerPropertiesManager.Shared;
-            if (properties == null) return;
-
-            try
-            {
-                CameraSelector.CameraIdentifier selected = _cameraToRestore.Value;
-                properties.SetSelectedCamera(selected);
-                if (_strategyToRestore.HasValue)
-                {
-                    properties.SetStrategyCamera(_strategyToRestore.Value);
-                }
-                // CameraSelector.InitializeCameras now calls PlayerCameraPersistence
-                // .TryRestore(), which will apply the pose and queue the selected
-                // camera through Railroader's ordinary initial-jump sequence.
-                Loader.LogInfo("Prepared saved camera for map reload: " + selected + ".");
-            }
-            catch (Exception ex)
-            {
-                Loader.LogError("Could not prepare camera for map reload: " + ex);
-            }
-            finally
-            {
-                _cameraToRestore = null;
-                _strategyToRestore = null;
-            }
-        }
-
-        private static void PreserveCameraState()
-        {
-            CameraSelector camera = CameraSelector.shared;
-            PlayerPropertiesManager properties = PlayerPropertiesManager.Shared;
-            if (camera == null || properties == null) return;
-
-            try
-            {
-                // Persist the active view before the save snapshot is captured.
-                CameraSelector.CameraIdentifier selected = camera.CurrentCameraIdentifier;
-                if (selected == CameraSelector.CameraIdentifier.Dispatcher)
-                {
-                    selected = CameraSelector.CameraIdentifier.Strategy;
-                }
-                properties.SetSelectedCamera(selected);
-                if (camera.strategyCamera != null)
-                {
-                    properties.SetStrategyCamera(camera.strategyCamera.CaptureState());
-                }
-            }
-            catch (Exception ex)
-            {
-                Loader.LogError("Could not capture camera state before map reload: " + ex);
-            }
-        }
     }
 
-    [HarmonyPatch(typeof(CameraSelector), nameof(CameraSelector.InitializeCameras))]
-    internal static class MapReloadCameraInitializationPatch
+    // Railroader 0.6.2 can destroy the previous map's player-properties component
+    // after the replacement has already registered the same "players" object ID.
+    // The stale component's OnDestroy otherwise unregisters the new object,
+    // preventing saved camera (and other player) properties from being restored.
+    [HarmonyPatch(typeof(PlayerPropertiesManager), nameof(PlayerPropertiesManager.OnDestroy))]
+    internal static class PlayerPropertiesDestroyRegistrationGuardPatch
     {
         [HarmonyPrefix]
-        private static void BeforeInitializeCameras()
+        private static bool BeforeDestroy(PlayerPropertiesManager __instance)
         {
-            MapReloadController.PrepareCameraForInitialization();
+            // Keep vanilla teardown for the active component. A superseded
+            // instance must not unregister the current component's properties.
+            PlayerPropertiesManager current = PlayerPropertiesManager.Shared;
+            return current == null || ReferenceEquals(current, __instance);
         }
     }
 }
