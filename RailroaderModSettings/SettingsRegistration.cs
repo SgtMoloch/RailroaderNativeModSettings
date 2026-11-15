@@ -84,43 +84,144 @@ namespace RailroaderModSettings
         public string? LoadError { get; private set; }
         public IReadOnlyList<SettingField> Fields { get; }
 
-        // Dependency gating only applies to Relay-declared boolean settings.
-        // Saved values are left unchanged so re-enabling a requirement restores choices.
-        internal string? GetBlockingDependencyLabel(SettingField field)
+        // Blocked settings keep their saved values. The UI and Relay use the same conditions.
+        internal string? GetBlockingConditionReason(SettingField field)
         {
-            if (field.DependsOnMod != null)
+            try
             {
-                AssetPackManager? manager = AssetPackManager.Shared;
-                if (manager == null || !manager.OrderedPacks.Any(pack =>
-                    string.Equals(pack.Info.Identifier, field.DependsOnMod, StringComparison.OrdinalIgnoreCase)))
-                {
-                    string name = field.DependsOnMod;
-                    if (manager != null && manager.AvailablePacks.TryGetValue(field.DependsOnMod, out var available) &&
-                        !string.IsNullOrWhiteSpace(available.Info.Name))
-                    {
-                        name = available.Info.Name;
-                    }
-                    return "mod '" + name + "'";
-                }
+                return FindBlocker(field, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             }
-            if (field.DependsOn == null) return null;
-            SettingField? parent = Fields.FirstOrDefault(candidate =>
-                string.Equals(candidate.Name, field.DependsOn, StringComparison.Ordinal));
-            if (parent == null) return null; // RelaySettingsSchema already validates this.
-            if (GetBlockingDependencyLabel(parent) != null ||
-                !(parent.GetValue(Values) is bool enabled && enabled))
+            catch (ConditionCycleException)
             {
-                return parent.Label;
+                return "Circular setting condition";
             }
-            return null;
         }
 
-        // Return an effective value, not necessarily the saved preference.
-        // An unavailable dependency makes a boolean read false without overwriting JSON.
+        private sealed class ConditionCycleException : Exception
+        {
+        }
+
+        private string? FindBlocker(SettingField field, HashSet<string> visiting)
+        {
+            string id = ModIdentifier + "\0" + field.Name;
+            if (!visiting.Add(id))
+            {
+                throw new ConditionCycleException();
+            }
+            try
+            {
+                if (field.DependsOnCondition != null &&
+                    !Matches(field.DependsOnCondition, visiting))
+                {
+                    return "Requires " + Describe(field.DependsOnCondition);
+                }
+                if (field.ConflictsWithCondition != null &&
+                    Matches(field.ConflictsWithCondition, visiting))
+                {
+                    return "Conflicts with " + Describe(field.ConflictsWithCondition);
+                }
+                return null;
+            }
+            finally
+            {
+                visiting.Remove(id);
+            }
+        }
+
+        private bool Matches(SettingCondition condition, HashSet<string> visiting)
+        {
+            SettingsRegistration target = this;
+            if (condition.Mod != null)
+            {
+                AssetPackManager? manager = AssetPackManager.Shared;
+                bool loaded = manager != null && manager.OrderedPacks.Any(pack =>
+                    string.Equals(pack.Info.Identifier, condition.Mod, StringComparison.OrdinalIgnoreCase));
+                if (!loaded)
+                {
+                    return false;
+                }
+                if (condition.Setting == null)
+                {
+                    return true;
+                }
+                // If the other mod has no registered settings, fall back to its loaded status.
+                SettingsRegistration? external = SettingsRegistry.Get(condition.Mod);
+                if (external == null || external.Fields.Count == 0) return true;
+                target = external;
+            }
+
+            if (condition.Setting == null)
+            {
+                return false;
+            }
+            SettingField? parent = target.Fields.FirstOrDefault(f =>
+                string.Equals(f.Name, condition.Setting, StringComparison.Ordinal));
+            // The mod has settings, but not the requested key.
+            if (parent == null)
+            {
+                return false;
+            }
+            object? actual = target.EffectiveValue(parent, visiting);
+            if (!condition.HasExpected)
+                return actual is bool enabled && enabled;
+            if (!RelaySettingsSchema.IsComparable(parent, condition.Expected))
+                return false;
+            if (actual is bool || actual is string)
+                return Equals(actual, condition.Expected);
+            if (actual != null && actual.GetType().IsEnum && condition.Expected is string enumName)
+                return string.Equals(actual.ToString(), enumName, StringComparison.OrdinalIgnoreCase);
+            if (actual is int || actual is float || actual is double)
+                return Convert.ToDouble(actual, CultureInfo.InvariantCulture) ==
+                    Convert.ToDouble(condition.Expected, CultureInfo.InvariantCulture);
+            return false;
+        }
+
+        private string Describe(SettingCondition condition)
+        {
+            string? name = condition.Setting;
+            if (condition.Mod == null && name != null)
+            {
+                name = Fields.FirstOrDefault(f => f.Name == name)?.Label ?? name;
+            }
+            if (condition.Mod != null)
+            {
+                SettingsRegistration? target = SettingsRegistry.Get(condition.Mod);
+                string modName = target?.DisplayName ?? condition.Mod;
+                if (name != null)
+                {
+                    name = target?.Fields.FirstOrDefault(f => f.Name == name)?.Label ?? name;
+                    name = modName + " / " + name;
+                }
+                else name = "mod '" + modName + "'";
+            }
+            if (condition.HasExpected)
+                name += " = " + Convert.ToString(condition.Expected, CultureInfo.InvariantCulture);
+            return name ?? "unknown setting";
+        }
+
+        private object? EffectiveValue(SettingField field, HashSet<string> visiting)
+        {
+            if (FindBlocker(field, visiting) != null)
+            {
+                if (field.ValueType == typeof(bool)) return false;
+                if (field.Choices != null) return field.DisabledChoiceValue;
+            }
+            return field.GetValue(Values);
+        }
+
         internal object? ReadRelayValue(SettingField field)
         {
-            return GetBlockingDependencyLabel(field) != null
-                ? false : field.GetValue(Values);
+            try
+            {
+                return EffectiveValue(field, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            }
+            catch (ConditionCycleException)
+            {
+                // Block the feature if conditions reference each other in a cycle.
+                if (field.ValueType == typeof(bool)) return false;
+                if (field.Choices != null) return field.DisabledChoiceValue;
+                return field.GetValue(Values);
+            }
         }
 
         private static string MakeSafeFileName(string modIdentifier)
@@ -578,6 +679,10 @@ namespace RailroaderModSettings
                             throw new FormatException("Expected a valid hex color (for example #FFAA33).");
                         }
                         text = hex;
+                    }
+                    if (field.Choices != null && !field.Choices.Any(choice => choice.Value == text))
+                    {
+                        throw new FormatException("Expected one of the declared choice values.");
                     }
                     value = text;
                 }

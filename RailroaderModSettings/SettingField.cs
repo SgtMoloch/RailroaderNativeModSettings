@@ -47,8 +47,10 @@ namespace RailroaderModSettings
         public string Section { get; }
         public IReadOnlyList<ModSettingsGroupInfo> Groups { get; }
         public Type ValueType { get; }
-        internal string? DependsOn { get; set; }
-        internal string? DependsOnMod { get; set; }
+        internal SettingCondition? DependsOnCondition { get; set; }
+        internal SettingCondition? ConflictsWithCondition { get; set; }
+        internal IReadOnlyList<SettingChoice>? Choices { get; set; }
+        internal string? DisabledChoiceValue { get; set; }
 
         private object GetOwner(object root)
         {
@@ -129,6 +131,35 @@ namespace RailroaderModSettings
             {
                 throw new ArgumentException("Expected a field or property.", nameof(member));
             }
+        }
+    }
+
+    // Relay feature conditions only control setting availability.
+    internal sealed class SettingCondition
+    {
+        internal string? Mod { get; }
+        internal string? Setting { get; }
+        internal object? Expected { get; }
+        internal bool HasExpected { get; }
+
+        internal SettingCondition(string? mod, string? setting, object? expected, bool hasExpected)
+        {
+            Mod = mod;
+            Setting = setting;
+            Expected = expected;
+            HasExpected = hasExpected;
+        }
+    }
+
+    internal sealed class SettingChoice
+    {
+        internal string Value { get; }
+        internal string Label { get; }
+
+        internal SettingChoice(string value, string label)
+        {
+            Value = value;
+            Label = label;
         }
     }
 }

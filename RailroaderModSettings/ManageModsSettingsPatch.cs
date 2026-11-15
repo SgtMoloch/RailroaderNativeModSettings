@@ -478,20 +478,20 @@ namespace RailroaderModSettings
 
             if (type == typeof(bool))
             {
-                string? blockingDependency = registration.GetBlockingDependencyLabel(field);
-                bool isBlocked = blockingDependency != null;
+                string? blockingReason = registration.GetBlockingConditionReason(field);
+                bool isBlocked = blockingReason != null;
                 RectTransform row = AddSettingRow(builder, field, hBuilder =>
                 {
                     if (isBlocked)
                     {
-                        hBuilder.AddLabel("<size=78%><color=#AAA69E>Requires " +
-                            EscapeMarkup(blockingDependency!) + "</color></size>").Width(190f);
+                        hBuilder.AddLabel("<size=78%><color=#AAA69E>" +
+                            EscapeMarkup(blockingReason!) + "</color></size>").Width(190f);
                     }
                     hBuilder.AddToggle(
                         () => !isBlocked && (bool)(field.GetValue(registration.Values) ?? false),
                         value =>
                         {
-                            if (registration.GetBlockingDependencyLabel(field) == null)
+                            if (registration.GetBlockingConditionReason(field) == null)
                             {
                                 ApplySetting(registration, field, value, onRebuild);
                             }
@@ -515,6 +515,38 @@ namespace RailroaderModSettings
                     rowLayout.childAlignment = TextAnchor.MiddleLeft;
                 }
                 builder.Spacer(5f);
+                return;
+            }
+
+            if (field.Choices != null)
+            {
+                string? blockingReason = registration.GetBlockingConditionReason(field);
+                IReadOnlyList<SettingChoice> choices = field.Choices;
+                List<string> labels = choices.Select(choice => choice.Label).ToList();
+                string savedValue = field.GetValue(registration.Values) as string ?? "";
+                int selectedIndex = Math.Max(0, choices.ToList().FindIndex(choice => choice.Value == savedValue));
+                RectTransform row = AddSettingRow(builder, field, hBuilder =>
+                {
+                    if (blockingReason != null)
+                    {
+                        hBuilder.AddLabel("<size=78%><color=#AAA69E>" +
+                            EscapeMarkup(blockingReason) + "</color></size>").Width(190f);
+                    }
+                    hBuilder.AddDropdown(labels, selectedIndex, index =>
+                    {
+                        if (registration.GetBlockingConditionReason(field) == null &&
+                            index >= 0 && index < choices.Count)
+                        {
+                            ApplySetting(registration, field, choices[index].Value, onRebuild);
+                        }
+                    }).Width(195f);
+                });
+                if (blockingReason != null)
+                {
+                    CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
+                    group.interactable = false;
+                    group.alpha = 0.6f;
+                }
                 return;
             }
 

@@ -59,6 +59,7 @@ namespace RailroaderModSettings
                     case "float": type = typeof(float); break;
                     case "string": type = typeof(string); break;
                     case "color": type = typeof(string); break;
+                    case "choice": type = typeof(string); break;
                     default: throw new FormatException("Unsupported setting type '" + kind + "' for " + key);
                 }
                 metadata = kind == "color" ? new ModColorAttribute(label) : new ModSettingAttribute(label);
@@ -92,48 +93,72 @@ namespace RailroaderModSettings
                 }
 
                 var field = new SettingField(key, type, metadata);
-                JToken? dependency = entry["dependsOn"];
-                if (dependency != null)
+                if (kind == "choice")
                 {
-                    if (kind != "bool")
+                    if (!(entry["options"] is JArray options) || options.Count == 0)
                     {
-                        throw new FormatException("Setting '" + key + "': dependsOn requires a boolean setting.");
+                        throw new FormatException("Choice '" + key + "' requires a non-empty options array.");
                     }
-                    if (dependency.Type == JTokenType.String)
+                    var choices = new List<SettingChoice>();
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (JToken option in options)
                     {
-                        // Existing form: a boolean setting in this manifest.
-                        field.DependsOn = dependency.Value<string>();
-                    }
-                    else if (dependency is JObject requirements)
-                    {
-                        // A mod identifier, a local setting, or both must be enabled.
-                        if (requirements.Properties().Any(prop => prop.Name != "mod" && prop.Name != "setting"))
+                        string? value;
+                        string? caption;
+                        if (option.Type == JTokenType.String)
                         {
-                            throw new FormatException("Setting '" + key + "': dependsOn supports only 'mod' and 'setting'.");
+                            value = option.Value<string>();
+                            caption = value;
                         }
-                        JToken? mod = requirements["mod"];
-                        JToken? setting = requirements["setting"];
-                        if ((mod == null && setting == null) ||
-                            (mod != null && mod.Type != JTokenType.String) ||
-                            (setting != null && setting.Type != JTokenType.String))
+                        else if (option is JObject named &&
+                                 named["value"]?.Type == JTokenType.String &&
+                                 named["label"]?.Type == JTokenType.String)
                         {
-                            throw new FormatException("Setting '" + key + "': dependsOn requires a string 'mod' and/or 'setting'.");
+                            value = named.Value<string>("value");
+                            caption = named.Value<string>("label");
                         }
-                        field.DependsOnMod = mod?.Value<string>();
-                        field.DependsOn = setting?.Value<string>();
+                        else
+                        {
+                            throw new FormatException("Choice '" + key + "': each option must be a string or {value, label}.");
+                        }
+                        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(caption) || !seen.Add(value))
+                        {
+                            throw new FormatException("Choice '" + key + "': option values must be unique and nonempty.");
+                        }
+                        choices.Add(new SettingChoice(value, caption));
                     }
-                    else
+                    field.Choices = choices;
+                }
+                else if (entry["options"] != null)
+                {
+                    throw new FormatException("Options are only supported for choice settings: " + key);
+                }
+
+                field.DependsOnCondition = ReadCondition(entry["dependsOn"], key, "dependsOn");
+                field.ConflictsWithCondition = ReadCondition(entry["conflictsWith"], key, "conflictsWith");
+                if (field.DependsOnCondition != null || field.ConflictsWithCondition != null)
+                {
+                    // Conditional choices need a safe fallback. Saved selections are preserved.
+                    if (kind != "bool" && kind != "choice")
                     {
-                        throw new FormatException("Setting '" + key + "': dependsOn must be a setting key or an object.");
+                        throw new FormatException("Setting '" + key + "': conditions require bool or choice type.");
                     }
-                    if (field.DependsOn != null && string.IsNullOrWhiteSpace(field.DependsOn))
+                    if (kind == "choice")
                     {
-                        throw new FormatException("Setting '" + key + "': dependsOn setting cannot be empty.");
+                        if (entry["disabledValue"]?.Type != JTokenType.String)
+                        {
+                            throw new FormatException("Choice '" + key + "' with conditions requires disabledValue.");
+                        }
+                        field.DisabledChoiceValue = entry.Value<string>("disabledValue");
+                        if (!field.Choices!.Any(c => c.Value == field.DisabledChoiceValue))
+                        {
+                            throw new FormatException("Choice '" + key + "': disabledValue must match an option.");
+                        }
                     }
-                    if (field.DependsOnMod != null && !IsValidModIdentifier(field.DependsOnMod))
-                    {
-                        throw new FormatException("Setting '" + key + "': dependsOn mod must use author/mod-name format.");
-                    }
+                }
+                else if (entry["disabledValue"] != null)
+                {
+                    throw new FormatException("disabledValue is only used by conditional choice settings: " + key);
                 }
                 JToken? declaredDefault = entry["default"];
                 if (declaredDefault == null || !HasExpectedTokenType(declaredDefault, type))
@@ -149,29 +174,124 @@ namespace RailroaderModSettings
                 fields.Add(field);
             }
 
-            // Local dependencies refer to boolean settings in this same manifest.
+            // Check local references now. Cross-mod references resolve at runtime.
             var byKey = fields.ToDictionary(f => f.Name, StringComparer.Ordinal);
             foreach (SettingField field in fields)
             {
-                var visited = new HashSet<string>(StringComparer.Ordinal);
-                SettingField current = field;
-                while (current.DependsOn != null)
-                {
-                    if (!visited.Add(current.Name))
-                    {
-                        throw new FormatException("Circular dependsOn dependency involving '" + field.Name + "'.");
-                    }
-                    if (!byKey.TryGetValue(current.DependsOn, out SettingField? parent) ||
-                        parent.ValueType != typeof(bool))
-                    {
-                        throw new FormatException("Setting '" + current.Name + "' depends on missing or non-boolean setting '" + current.DependsOn + "'.");
-                    }
-                    current = parent;
-                }
+                ValidateLocalCondition(field, field.DependsOnCondition, byKey);
+                ValidateLocalCondition(field, field.ConflictsWithCondition, byKey);
+            }
+            foreach (SettingField field in fields)
+            {
+                Visit(field, byKey, new HashSet<string>(StringComparer.Ordinal),
+                    new HashSet<string>(StringComparer.Ordinal));
             }
 
             Fields = fields.OrderBy(f => f.Metadata.Order).ToArray();
             Defaults = defaults;
+        }
+
+        private static SettingCondition? ReadCondition(JToken? token, string key, string name)
+        {
+            if (token == null)
+            {
+                return null;
+            }
+            if (name == "dependsOn" && token.Type == JTokenType.String)
+            {
+                string? local = token.Value<string>();
+                if (string.IsNullOrWhiteSpace(local))
+                {
+                    throw new FormatException("Setting '" + key + "': empty dependsOn key.");
+                }
+                return new SettingCondition(null, local, null, false);
+            }
+            if (!(token is JObject entry) || entry.Properties().Any(prop =>
+                prop.Name != "mod" && prop.Name != "setting" && prop.Name != "equals"))
+            {
+                throw new FormatException("Setting '" + key + "': " + name +
+                    " must be an object with mod, setting and optional equals.");
+            }
+            JToken? mod = entry["mod"];
+            JToken? setting = entry["setting"];
+            JToken? equals = entry["equals"];
+            if ((mod == null && setting == null) ||
+                (mod != null && (mod.Type != JTokenType.String ||
+                    !IsValidModIdentifier(mod.Value<string>() ?? ""))) ||
+                (setting != null && (setting.Type != JTokenType.String ||
+                    string.IsNullOrWhiteSpace(setting.Value<string>()) ||
+                    (mod == null && !IsValidKey(setting.Value<string>() ?? "")))) ||
+                (equals != null && setting == null) ||
+                (equals != null && equals.Type != JTokenType.Boolean &&
+                    equals.Type != JTokenType.String && equals.Type != JTokenType.Integer &&
+                    equals.Type != JTokenType.Float))
+            {
+                throw new FormatException("Setting '" + key + "': invalid " + name + " condition.");
+            }
+            object? expected = equals == null ? null : equals.Type == JTokenType.Boolean
+                ? (object)equals.Value<bool>() : equals.Type == JTokenType.String
+                ? equals.Value<string>() : equals.Type == JTokenType.Integer
+                ? equals.Value<long>() : (object)equals.Value<double>();
+            return new SettingCondition(mod?.Value<string>(), setting?.Value<string>(),
+                expected, equals != null);
+        }
+
+        private static void ValidateLocalCondition(SettingField child, SettingCondition? condition,
+            IReadOnlyDictionary<string, SettingField> fields)
+        {
+            if (condition?.Mod != null || condition?.Setting == null)
+            {
+                return;
+            }
+            if (!fields.TryGetValue(condition.Setting, out SettingField? parent))
+            {
+                throw new FormatException("Setting '" + child.Name + "' references unknown local setting '" + condition.Setting + "'.");
+            }
+            if (!condition.HasExpected && parent.ValueType != typeof(bool))
+            {
+                throw new FormatException("Setting '" + child.Name + "' needs equals for non-boolean setting '" + parent.Name + "'.");
+            }
+            if (condition.HasExpected && !IsComparable(parent, condition.Expected))
+            {
+                throw new FormatException("Setting '" + child.Name + "' has an invalid equals value for '" + parent.Name + "'.");
+            }
+        }
+
+        internal static bool IsComparable(SettingField field, object? expected)
+        {
+            if (field.ValueType == typeof(bool)) return expected is bool;
+            if (field.Choices != null) return expected is string text &&
+                field.Choices.Any(choice => choice.Value == text);
+            if (field.ValueType == typeof(string)) return expected is string;
+            if (field.ValueType.IsEnum) return expected is string enumText &&
+                Enum.GetNames(field.ValueType).Any(name =>
+                    string.Equals(name, enumText, StringComparison.OrdinalIgnoreCase));
+            if (field.ValueType == typeof(int) || field.ValueType == typeof(float) ||
+                field.ValueType == typeof(double)) return expected is long || expected is double;
+            return false;
+        }
+
+        private static void Visit(SettingField field,
+            IReadOnlyDictionary<string, SettingField> fields, HashSet<string> visiting,
+            HashSet<string> complete)
+        {
+            if (complete.Contains(field.Name))
+            {
+                return;
+            }
+            if (!visiting.Add(field.Name))
+            {
+                throw new FormatException("Circular condition involving '" + field.Name + "'.");
+            }
+            foreach (SettingCondition? condition in new[] { field.DependsOnCondition, field.ConflictsWithCondition })
+            {
+                if (condition?.Setting != null && condition.Mod == null)
+                {
+                    Visit(fields[condition.Setting], fields, visiting, complete);
+                }
+            }
+            visiting.Remove(field.Name);
+            complete.Add(field.Name);
         }
 
         internal static bool HasExpectedTokenType(JToken token, Type type)

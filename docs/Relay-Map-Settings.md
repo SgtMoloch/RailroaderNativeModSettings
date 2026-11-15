@@ -6,7 +6,7 @@
 
 **Manifest schema:** `1` (`ModSettings.json`)
 
-This guide covers the Relay settings bridge, declarative settings, local and external mod dependencies, the **Apply Map Changes** operation, and camera restoration. It documents the behavior of the v0.4.0 implementation, not a proposed future API.
+This guide covers Relay settings, local and cross-mod conditions, exclusive choices, and **Apply Map Changes** in v0.4.0.
 
 ## 1. What this feature does
 
@@ -80,14 +80,27 @@ A complete example with a main map, a dependent hump yard, and a patch for someb
       "requiresReload": true
     },
     {
+      "key": "yard_size",
+      "label": "Yard Size",
+      "type": "choice",
+      "default": "6",
+      "options": [
+        { "value": "none", "label": "Disabled" },
+        { "value": "6", "label": "Six tracks" },
+        { "value": "8", "label": "Eight tracks" }
+      ],
+      "section": "Map Features",
+      "order": 20,
+      "requiresReload": true
+    },
+    {
       "key": "enable_other_map_compat",
       "label": "Other Map Compatibility",
       "type": "bool",
       "default": true,
       "section": "Compatibility",
-      "order": 20,
+      "order": 30,
       "dependsOn": {
-        "setting": "enable_map",
         "mod": "otherauthor/other-map"
       },
       "requiresReload": true
@@ -112,7 +125,7 @@ Replace `otherauthor/other-map` with the **actual asset-pack identifier**, not i
 | --- | --- | --- |
 | `key` | Yes | Unique within the pack. Must start with an ASCII letter or `_`, followed by up to 79 letters/digits/`_`/`-`. |
 | `label` | Yes | Nonempty visible label. |
-| `type` | Yes | `bool`, `int`, `float`, `string`, or `color`. |
+| `type` | Yes | `bool`, `int`, `float`, `string`, `color`, or `choice`. |
 | `default` | Yes | Value matching the type; `color` uses a valid hex color string. |
 | `section` | No | Group heading; otherwise `General`. |
 | `tooltip` | No | Description shown in the settings UI. |
@@ -121,45 +134,89 @@ Replace `otherauthor/other-map` with the **actual asset-pack identifier**, not i
 | `requiresReload` | No | Boolean; adds a reload indicator and tooltip. Does **not** trigger a reload automatically. |
 | `min`, `max`, `step` | No | Numeric limits/slider step for `int` and `float` only. |
 | `precision` | No | Numeric display precision, `-1` (automatic) through `8`. |
-| `dependsOn` | No | Dependency on a local boolean setting, an enabled mod, or both (see below). Only valid on `bool` settings. |
+| `options` | For `choice` | Nonempty list of strings or `{ "value": "...", "label": "..." }` pairs; unique string values. |
+| `dependsOn` | No | Availability requirement: a local setting, another loaded mod, or one of its registered settings. |
+| `conflictsWith` | No | Makes a feature unavailable when the referenced condition is satisfied. |
+| `disabledValue` | Conditional `choice` | Safe effective choice value when `dependsOn` / `conflictsWith` blocks it. Must be listed in `options`. |
+
+Conditions can be declared on `bool` or `choice` settings. When a boolean is blocked, Relay sees `false`. When a choice is blocked, Relay sees its `disabledValue`. Non-conditional choices have no need for `disabledValue`.
 
 Integer settings require whole-number range and step values. Numeric defaults must fit their declared constraints. Invalid manifests are rejected for that pack and the error is logged; unrelated packs can still register.
 
-## 4. Dependencies (`dependsOn`)
+## 4. Feature conditions and mutually exclusive choices
 
-Dependencies determine whether a boolean setting is **available** and what value Relay sees. They do **not** automatically turn off a checkbox in the saved JSON.
+`dependsOn` and `conflictsWith` share the same condition shape. They affect **settings**, not Railroader's mod loader or any loaded asset packs.
 
-Three supported forms:
+| Condition | Meaning |
+| --- | --- |
+| `{ "setting": "enable_map" }` | Local setting, within this pack. |
+| `"enable_map"` | Legacy shorthand for a local `dependsOn`. |
+| `{ "mod": "otherauthor/other-map" }` | Other asset pack is currently loaded. |
+| `{ "mod": "otherauthor/other-map", "setting": "enable_extension" }` | Read a setting belonging to the other loaded pack. |
+| `{ "setting": "yard_size", "equals": "8" }` | Local setting is an exact choice value. `equals` also supports bool/numeric/string comparisons. |
+
+When `equals` is omitted on a setting reference, the setting must be a boolean and effectively `true`. The `equals` value must have a type matching the referenced setting. For `choice`, it must match a declared option value. For local conditions, invalid references or circular conditions reject that manifest. For cross-mod conditions, unavailable or incompatible setting references fail the comparison safely.
+
+**Cross-mod fallback:** If the referenced mod is *not loaded*, the condition is `false`. If it **is loaded but has no registered settings**, the condition is `true`, even if a `setting` was specified. If it does have registered settings but the named setting is missing, the condition is `false` (likely a typo). This rule is identical for `dependsOn` and `conflictsWith`—only the interpretation changes:
+
+- `dependsOn` is available if the condition **matches**.
+- `conflictsWith` is available if the condition **does not match**.
+- With both on a setting, both rules must allow it.
+
+### Examples
 
 ```json
-"dependsOn": "enable_map"
-```
-
-Requires another **boolean setting in this same manifest** to be effectively enabled.
-
-```json
-"dependsOn": { "mod": "otherauthor/other-map" }
-```
-
-Requires that asset pack to be **loaded and enabled**, not just present on disk or installed but disabled.
-
-```json
-"dependsOn": {
-  "setting": "enable_map",
-  "mod": "otherauthor/other-map"
+{
+  "key": "extension",
+  "label": "Connecting Track",
+  "type": "bool",
+  "default": true,
+  "dependsOn": { "mod": "otherauthor/other-map", "setting": "enable_connection" }
 }
 ```
 
-Requires **both** conditions. You can chain local dependencies (for example, *main map → yard → hump yard*). Missing/non-boolean local parents, self-dependencies, and cycles cause manifest validation errors. The present schema accepts **one** local parent and **one** external mod per setting, not arbitrary `AND`/`OR` arrays.
+If `otherauthor/other-map` is loaded and uses Mod Settings, check `enable_connection`. If it is loaded without Mod Settings, only its loaded status is checked.
 
-**When a dependency is not satisfied:**
+```json
+{
+  "key": "legacy_yard",
+  "label": "Legacy Yard",
+  "type": "bool",
+  "default": true,
+  "conflictsWith": { "mod": "otherauthor/new-yard", "setting": "enable_yard" }
+}
+```
 
-1. The checkbox is shown as unchecked, grayed out, and not clickable.
-2. The UI shows a `Requires ...` label identifying the blocking setting or mod.
-3. `modsettings.read("child_key")` returns `false`, even if its stored preference is `true`.
-4. The saved preference is preserved. When the requirement becomes available again, the previous preference is restored.
+A conflicting feature is disabled, not the entire mod. The framework does not toggle mod status, modify dependencies, or resolve load order.
 
-External mod dependencies are compared by pack identifier against Railroader's **loaded packs** (`AssetPackManager.OrderedPacks`), not its list of available/installed packs. Changing enabled packs normally requires the game's mod loading/reloading process; this is not an automatic hot-install system.
+### Exclusive `choice` settings
+
+A `choice` allows exactly one option. The UI shows a dropdown; Relay receives the option's **string value**, not its label.
+
+```json
+{
+  "key": "yard_size",
+  "label": "Yard Size",
+  "type": "choice",
+  "default": "6",
+  "options": [
+    { "value": "none", "label": "Disabled" },
+    { "value": "6", "label": "Six tracks" },
+    { "value": "8", "label": "Eight tracks" }
+  ],
+  "dependsOn": { "setting": "enable_map" },
+  "disabledValue": "none",
+  "requiresReload": true
+}
+```
+
+`disabledValue` is returned while the choice is blocked. The user's selection stays saved and becomes effective again when the condition clears. Pick a fallback that is safe for your map.
+
+### Saved versus effective values
+
+If a condition blocks a setting, the UI disables the control and explains why. The saved value in `ModSettings/<author>/<mod>.json` does **not** change. Relay reads `false` for blocked booleans and `disabledValue` for blocked choices. Conditions also use these effective values, so chained dependencies work as expected. Circular cross-mod references are treated as blocked.
+
+**Migration note:** Earlier 0.4.0 demos treated `dependsOn` with both `mod` and `setting` as a loaded-mod check plus a **local** setting check. It now checks the setting **inside the specified mod**. To retain both requirements, use a mod-only `dependsOn` and a local `conflictsWith` with `"equals": false`. Local-only and mod-only forms are unchanged; `schemaVersion` remains `1`.
 
 ## 5. Reading settings from Relay
 
@@ -181,6 +238,9 @@ func modifyMap(map) {
 
         if modsettings.read("enable_other_map_compat") {
             map.merge(json.load("Data/OtherMapCompatibility.json"))
+        }
+        if modsettings.read("yard_size") == "8" {
+            map.merge(json.load("Data/EightTrackYard.json"))
         }
     }
 }
@@ -223,14 +283,13 @@ The action is manual. Toggling checkboxes does **not** reload the world. It is o
 2. The player clicks **Apply Map Changes** on an opted-in map mod's settings page.
 3. A confirmation dialog titled **Map Changes** warns that the railroad will be saved to its **primary save** and that track changes may send affected cars to **Lost & Found**.
 4. If confirmed, the code yields once to let the dialog dismiss, then checks that the game is still eligible for reloading.
-5. Immediately before the railroad save, the framework updates the game's player properties with the active camera selection and strategy-camera state.
-6. It calls Railroader's `SaveManager.Save()`. If saving fails, it **does not reload**.
-7. It captures the selected camera and relevant strategy-camera state for the next session, then reads the **post-save** railroad path and looks up the **primary save slug**.
-8. It asks `StateManager.TryLoadSave(railroadPath, primarySlug)` to load that save via the game's own session-reload path.
-9. During the next `CameraSelector.InitializeCameras`, a Harmony **prefix** prepares the saved camera selection and strategy-camera pose in `PlayerPropertiesManager`, **before** the game's normal `PlayerCameraPersistence.TryRestore()` runs.
-10. Railroader initializes its normal camera jump and world, reruns map-loading/Relay behavior, and applies all enabled map mods' settings.
+5. It calls Railroader's `SaveManager.Save()`, which publishes `WorldWillSave`; Railroader's native camera persistence handler captures the camera state. If saving fails, it **does not reload**.
+6. It reads the **post-save** railroad path and looks up the **primary save slug**.
+7. It asks `StateManager.TryLoadSave(railroadPath, primarySlug)` to load that save via Railroader's normal session-reload path.
+8. A small Harmony lifecycle guard prevents a stale `PlayerPropertiesManager.OnDestroy()` from unregistering the new map's player properties. Railroader then restores those properties and its camera through its own `PlayerCameraPersistence.TryRestore()`.
+9. The game reruns map-loading/Relay behavior and applies all enabled map mods' effective settings.
 
-The camera fix is intentionally **initialization-time**. Earlier versions corrected the view after loading, resulting in a visible snap from behind the player to the saved strategy-camera location. The working Pass 09 behavior avoids that late correction. Its transient camera state is consumed once, cleared on error, and expires after five minutes if not used.
+The lifecycle guard addresses a verified Unity deferred-destruction ordering bug in Railroader 0.6.2. The former camera-capture/prefix workaround and duplicate save-time camera setter were removed after confirming property registration now survives the reload.
 
 ### Save and safety implications
 
@@ -244,16 +303,16 @@ Map removal or track relocation can displace rolling stock. Railroader's own res
 | --- | --- |
 | `Loader.cs` | Mod entry point, Harmony install/uninstall, Relay discovery during initialization. |
 | `RelaySettingsDiscovery.cs` | Scans loaded asset packs for pack-root `ModSettings.json`. |
-| `RelaySettingsSchema.cs` | Parses and validates schema, types, defaults, `mapMod`, and dependencies. |
+| `RelaySettingsSchema.cs` | Parses and validates schema, choices, defaults, `mapMod`, and conditions. |
 | `RelaySettingsBridge.cs` | Registers the pack-scoped `modsettings` native Relay module. |
-| `SettingField.cs` | Common field metadata for native and Relay registrations, including dependency identifiers. |
+| `SettingField.cs` | Common field metadata and Relay choice/condition definitions. |
 | `SettingsRegistry.cs` | Registers/unregisters both native and Relay settings. |
-| `SettingsRegistration.cs` | JSON persistence; effective dependency-aware values; external pack checks. |
-| `ManageModsSettingsPatch.cs` | Shared settings renderer, dependent-checkbox disabling, and map-reload button. |
+| `SettingsRegistration.cs` | JSON persistence; effective condition-aware values; external pack/setting checks. |
+| `ManageModsSettingsPatch.cs` | Shared settings renderer, condition-aware disabled controls, choice dropdowns, and map-reload button. |
 | `InGameSettingsWindow.cs` | Ctrl+F10 window using the shared renderer. |
-| `MapReloadController.cs` | Confirmation, single-player eligibility, save/reload, camera initialization prefix. |
+| `MapReloadController.cs` | Confirmation, single-player eligibility, native save/reload, player-properties lifecycle guard. |
 
-The framework's native C# settings API remains available. `mapMod` and `dependsOn` in this guide are **Relay manifest** declarations; they are not automatically equivalent to new properties on native `[ModSetting]` attributes.
+The framework's native C# settings API remains available. `mapMod`, `dependsOn`, `conflictsWith`, `options`, and `disabledValue` in this guide are **Relay manifest** declarations; they are not automatically equivalent to new properties on native `[ModSetting]` attributes.
 
 ## 10. Practical test checklist
 
@@ -262,6 +321,12 @@ The framework's native C# settings API remains available. `mapMod` and `dependsO
 - [ ] Disabling `enable_map` grays out the hump-yard option, Relay reads `false`, and the saved hump-yard preference stays unchanged.
 - [ ] Re-enabling `enable_map` restores the hump-yard preference.
 - [ ] A compatibility checkbox is disabled when the referenced map is **not loaded**, even if installed; it becomes available when that pack is loaded.
+- [ ] Cross-mod setting condition follows the other mod's effective value when registered; when loaded with no registered settings, it falls back to loaded status.
+- [ ] A cross-mod reference to a missing key in a registered settings mod is treated as false, not an exception.
+- [ ] `conflictsWith` disables a feature when the conflict is active, without disabling either mod or erasing the saved value.
+- [ ] Choice dropdown persists its selected string, rejects out-of-range values, and only exposes one option at a time.
+- [ ] Conditional choices return their `disabledValue` while blocked and restore the original value afterward.
+- [ ] Local condition cycles reject registration; cross-mod condition cycles fail closed.
 - [ ] Change settings in two map mods, click one **Apply Map Changes** button, and verify both packs' `modifyMap` behavior on reload.
 - [ ] Cancel confirmation: no forced save/reload.
 - [ ] Test on a backup save with affected rolling stock; inspect Lost & Found.
@@ -272,9 +337,9 @@ The framework's native C# settings API remains available. `mapMod` and `dependsO
 ## 11. Known boundaries
 
 - Reload is **single-player only**; this implementation deliberately does not attempt multiplayer world reconstruction.
-- The current `dependsOn` schema supports only **boolean child settings**, with at most one local setting and one external mod requirement, combined as AND.
+- `dependsOn` and `conflictsWith` support one condition each on `bool`/`choice` feature settings. They do not support arbitrary `AND`/`OR` expressions; the mod-only requirement plus a local `equals: false` conflict can cover a common two-condition case.
 - External requirements test whether a mod is **loaded/enabled**; they do not assert a minimum version of that mod. Use pack `Info.json` dependencies when hard version constraints matter.
 - The map-reload button is **manual**, available on a mod settings page with visible settings, and does not track a dirty/pending-changes flag.
 - Map features must be implemented in the pack's own Relay logic; this framework only supplies configuration and the save/reload operation.
-- The camera override specifically reuses Railroader's own camera persistence and strategy-camera state. Non-strategy camera positioning remains governed by the game's ordinary persistence behavior and should be regression-tested separately.
+- A minimal player-properties lifecycle guard prevents stale cleanup from removing newly registered player properties. Camera restoration itself is handled by Railroader's native persistence code.
 - API signatures and Harmony targets were inspected against **Railroader 0.6.2**; future game releases may require changes.
