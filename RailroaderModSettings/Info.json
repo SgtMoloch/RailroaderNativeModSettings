@@ -5,7 +5,8 @@
   "author": "Sgt Moloch",
   "description": "Shared native and Relay mod settings, JSON persistence, and map reload controls.",
   "assemblies": ["__ASSEMBLY_NAME__.dll"],
+  "exports": { "sgtmoloch/mapcomposer": "Scripts/MapComposer.rl" },
   "dependencies": {
-    "required": ["rr/game >=0.6.2"]
+    "required": ["rr/game >=0.6.3"]
   }
 }

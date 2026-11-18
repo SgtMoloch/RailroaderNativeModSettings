@@ -25,5 +25,6 @@
        target renders the actual version into a separate copy. -->
   <ItemGroup>
     <Content Include="Info.json" CopyToOutputDirectory="Always" />
+    <Content Include="Scripts\MapComposer.rl" Link="Scripts\MapComposer.rl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

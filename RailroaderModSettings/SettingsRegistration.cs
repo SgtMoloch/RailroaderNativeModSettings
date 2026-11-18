@@ -19,6 +19,7 @@ namespace RailroaderModSettings
         private readonly Type _settingsType;
         private readonly string _settingsFile;
         private readonly IReadOnlyDictionary<string, object?>? _relayDefaults;
+        private readonly Dictionary<string, SettingField> _fieldsByName;
         private JObject? _relaySavedJson;
 
         internal SettingsRegistration(
@@ -36,6 +37,7 @@ namespace RailroaderModSettings
             _onError = onError;
             _settingsFile = GetSettingsFile(modIdentifier, settingsRoot);
             Fields = DiscoverSettings(settingsType);
+            _fieldsByName = IndexFields(Fields);
             Values = CreateDefaults();
             TryLoad();
         }
@@ -51,6 +53,7 @@ namespace RailroaderModSettings
             IsMapMod = schema.IsMapMod;
             _settingsFile = GetSettingsFile(modIdentifier, settingsRoot);
             Fields = schema.Fields;
+            _fieldsByName = IndexFields(Fields);
             Values = CreateDefaults();
             TryLoad();
         }
@@ -84,12 +87,65 @@ namespace RailroaderModSettings
         public string? LoadError { get; private set; }
         public IReadOnlyList<SettingField> Fields { get; }
 
+        private static Dictionary<string, SettingField> IndexFields(IReadOnlyList<SettingField> fields)
+        {
+            var result = new Dictionary<string, SettingField>(StringComparer.Ordinal);
+            foreach (SettingField field in fields)
+            {
+                // Match the previous FirstOrDefault behavior if a native mod repeats a name.
+                if (!result.ContainsKey(field.Name))
+                {
+                    result.Add(field.Name, field);
+                }
+            }
+            return result;
+        }
+
+        private SettingField? FindField(string name)
+        {
+            return _fieldsByName.TryGetValue(name, out SettingField? field) ? field : null;
+        }
+
+        // Keep lookup caches inside a single evaluation; settings and loaded mods may change.
+        private sealed class ConditionEvaluation
+        {
+            internal readonly HashSet<string> Visiting =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, bool> _loadedMods =
+                new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, SettingsRegistration?> _registrations =
+                new Dictionary<string, SettingsRegistration?>(StringComparer.OrdinalIgnoreCase);
+
+            internal bool IsModLoaded(string modIdentifier)
+            {
+                if (_loadedMods.TryGetValue(modIdentifier, out bool loaded))
+                {
+                    return loaded;
+                }
+                AssetPackManager? manager = AssetPackManager.Shared;
+                loaded = manager != null && manager.OrderedPacks.Any(pack =>
+                    string.Equals(pack.Info.Identifier, modIdentifier, StringComparison.OrdinalIgnoreCase));
+                _loadedMods.Add(modIdentifier, loaded);
+                return loaded;
+            }
+
+            internal SettingsRegistration? FindRegistration(string modIdentifier)
+            {
+                if (!_registrations.TryGetValue(modIdentifier, out SettingsRegistration? registration))
+                {
+                    registration = SettingsRegistry.Get(modIdentifier);
+                    _registrations.Add(modIdentifier, registration);
+                }
+                return registration;
+            }
+        }
+
         // Blocked settings keep their saved values. The UI and Relay use the same conditions.
         internal string? GetBlockingConditionReason(SettingField field)
         {
             try
             {
-                return FindBlocker(field, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                return FindBlocker(field, new ConditionEvaluation());
             }
             catch (ConditionCycleException)
             {
@@ -101,42 +157,44 @@ namespace RailroaderModSettings
         {
         }
 
-        private string? FindBlocker(SettingField field, HashSet<string> visiting)
+        private string? FindBlocker(SettingField field, ConditionEvaluation evaluation)
         {
             string id = ModIdentifier + "\0" + field.Name;
-            if (!visiting.Add(id))
+            if (!evaluation.Visiting.Add(id))
             {
                 throw new ConditionCycleException();
             }
             try
             {
-                if (field.DependsOnCondition != null &&
-                    !Matches(field.DependsOnCondition, visiting))
+                // All dependencies must match; any matching conflict blocks the feature.
+                foreach (SettingCondition condition in field.DependsOnConditions)
                 {
-                    return "Requires " + Describe(field.DependsOnCondition);
+                    if (!Matches(condition, evaluation))
+                    {
+                        return "Requires " + Describe(condition);
+                    }
                 }
-                if (field.ConflictsWithCondition != null &&
-                    Matches(field.ConflictsWithCondition, visiting))
+                foreach (SettingCondition condition in field.ConflictsWithConditions)
                 {
-                    return "Conflicts with " + Describe(field.ConflictsWithCondition);
+                    if (Matches(condition, evaluation))
+                    {
+                        return "Conflicts with " + Describe(condition);
+                    }
                 }
                 return null;
             }
             finally
             {
-                visiting.Remove(id);
+                evaluation.Visiting.Remove(id);
             }
         }
 
-        private bool Matches(SettingCondition condition, HashSet<string> visiting)
+        private bool Matches(SettingCondition condition, ConditionEvaluation evaluation)
         {
             SettingsRegistration target = this;
             if (condition.Mod != null)
             {
-                AssetPackManager? manager = AssetPackManager.Shared;
-                bool loaded = manager != null && manager.OrderedPacks.Any(pack =>
-                    string.Equals(pack.Info.Identifier, condition.Mod, StringComparison.OrdinalIgnoreCase));
-                if (!loaded)
+                if (!evaluation.IsModLoaded(condition.Mod))
                 {
                     return false;
                 }
@@ -145,7 +203,7 @@ namespace RailroaderModSettings
                     return true;
                 }
                 // If the other mod has no registered settings, fall back to its loaded status.
-                SettingsRegistration? external = SettingsRegistry.Get(condition.Mod);
+                SettingsRegistration? external = evaluation.FindRegistration(condition.Mod);
                 if (external == null || external.Fields.Count == 0) return true;
                 target = external;
             }
@@ -154,26 +212,30 @@ namespace RailroaderModSettings
             {
                 return false;
             }
-            SettingField? parent = target.Fields.FirstOrDefault(f =>
-                string.Equals(f.Name, condition.Setting, StringComparison.Ordinal));
+            SettingField? parent = target.FindField(condition.Setting);
             // The mod has settings, but not the requested key.
             if (parent == null)
             {
                 return false;
             }
-            object? actual = target.EffectiveValue(parent, visiting);
+            object? actual = target.EffectiveValue(parent, evaluation);
             if (!condition.HasExpected)
                 return actual is bool enabled && enabled;
             if (!RelaySettingsSchema.IsComparable(parent, condition.Expected))
                 return false;
+
+            bool equal;
             if (actual is bool || actual is string)
-                return Equals(actual, condition.Expected);
-            if (actual != null && actual.GetType().IsEnum && condition.Expected is string enumName)
-                return string.Equals(actual.ToString(), enumName, StringComparison.OrdinalIgnoreCase);
-            if (actual is int || actual is float || actual is double)
-                return Convert.ToDouble(actual, CultureInfo.InvariantCulture) ==
+                equal = Equals(actual, condition.Expected);
+            else if (actual != null && actual.GetType().IsEnum && condition.Expected is string enumName)
+                equal = string.Equals(actual.ToString(), enumName, StringComparison.OrdinalIgnoreCase);
+            else if (actual is int || actual is float || actual is double)
+                equal = Convert.ToDouble(actual, CultureInfo.InvariantCulture) ==
                     Convert.ToDouble(condition.Expected, CultureInfo.InvariantCulture);
-            return false;
+            else
+                return false;
+
+            return condition.NegateComparison ? !equal : equal;
         }
 
         private string Describe(SettingCondition condition)
@@ -181,7 +243,7 @@ namespace RailroaderModSettings
             string? name = condition.Setting;
             if (condition.Mod == null && name != null)
             {
-                name = Fields.FirstOrDefault(f => f.Name == name)?.Label ?? name;
+                name = FindField(name)?.Label ?? name;
             }
             if (condition.Mod != null)
             {
@@ -189,38 +251,40 @@ namespace RailroaderModSettings
                 string modName = target?.DisplayName ?? condition.Mod;
                 if (name != null)
                 {
-                    name = target?.Fields.FirstOrDefault(f => f.Name == name)?.Label ?? name;
+                    name = target?.FindField(name)?.Label ?? name;
                     name = modName + " / " + name;
                 }
                 else name = "mod '" + modName + "'";
             }
             if (condition.HasExpected)
-                name += " = " + Convert.ToString(condition.Expected, CultureInfo.InvariantCulture);
+                name += (condition.NegateComparison ? " != " : " = ") +
+                    Convert.ToString(condition.Expected, CultureInfo.InvariantCulture);
             return name ?? "unknown setting";
         }
 
-        private object? EffectiveValue(SettingField field, HashSet<string> visiting)
+        private object? DisabledValue(SettingField field)
         {
-            if (FindBlocker(field, visiting) != null)
-            {
-                if (field.ValueType == typeof(bool)) return false;
-                if (field.Choices != null) return field.DisabledChoiceValue;
-            }
+            if (field.ValueType == typeof(bool)) return false;
+            if (field.Choices != null) return field.DisabledChoiceValue;
             return field.GetValue(Values);
+        }
+
+        private object? EffectiveValue(SettingField field, ConditionEvaluation evaluation)
+        {
+            return FindBlocker(field, evaluation) != null
+                ? DisabledValue(field) : field.GetValue(Values);
         }
 
         internal object? ReadRelayValue(SettingField field)
         {
             try
             {
-                return EffectiveValue(field, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                return EffectiveValue(field, new ConditionEvaluation());
             }
             catch (ConditionCycleException)
             {
                 // Block the feature if conditions reference each other in a cycle.
-                if (field.ValueType == typeof(bool)) return false;
-                if (field.Choices != null) return field.DisabledChoiceValue;
-                return field.GetValue(Values);
+                return DisabledValue(field);
             }
         }
 
@@ -266,7 +330,7 @@ namespace RailroaderModSettings
 
         public bool TrySet(string fieldName, object? rawValue, out string? error)
         {
-            SettingField? field = Fields.FirstOrDefault(f => f.Name == fieldName);
+            SettingField? field = FindField(fieldName);
             if (field == null)
             {
                 error = "Unknown setting: " + fieldName;
@@ -305,7 +369,7 @@ namespace RailroaderModSettings
         /// <summary>Resets one setting without changing the others.</summary>
         public bool TryResetFieldToDefault(string fieldName, out string? error)
         {
-            SettingField? field = Fields.FirstOrDefault(f => f.Name == fieldName);
+            SettingField? field = FindField(fieldName);
             if (field == null)
             {
                 error = "Unknown setting: " + fieldName;

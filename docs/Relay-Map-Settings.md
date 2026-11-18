@@ -135,8 +135,8 @@ Replace `otherauthor/other-map` with the **actual asset-pack identifier**, not i
 | `min`, `max`, `step` | No | Numeric limits/slider step for `int` and `float` only. |
 | `precision` | No | Numeric display precision, `-1` (automatic) through `8`. |
 | `options` | For `choice` | Nonempty list of strings or `{ "value": "...", "label": "..." }` pairs; unique string values. |
-| `dependsOn` | No | Availability requirement: a local setting, another loaded mod, or one of its registered settings. |
-| `conflictsWith` | No | Makes a feature unavailable when the referenced condition is satisfied. |
+| `dependsOn` | No | One condition or a nonempty array (all must match). Accepts local setting, loaded mod, or cross-mod setting checks. |
+| `conflictsWith` | No | One condition or a nonempty array (any match blocks the feature). |
 | `disabledValue` | Conditional `choice` | Safe effective choice value when `dependsOn` / `conflictsWith` blocks it. Must be listed in `options`. |
 
 Conditions can be declared on `bool` or `choice` settings. When a boolean is blocked, Relay sees `false`. When a choice is blocked, Relay sees its `disabledValue`. Non-conditional choices have no need for `disabledValue`.
@@ -145,7 +145,12 @@ Integer settings require whole-number range and step values. Numeric defaults mu
 
 ## 4. Feature conditions and mutually exclusive choices
 
-`dependsOn` and `conflictsWith` share the same condition shape. They affect **settings**, not Railroader's mod loader or any loaded asset packs.
+`dependsOn` and `conflictsWith` share the same condition shape. Each accepts one condition or a **nonempty array** of conditions:
+
+- `dependsOn`: **AND** — every condition must match before the feature is available.
+- `conflictsWith`: **OR** — any matching condition blocks the feature.
+
+The old single-condition object and local `dependsOn` string shorthand remain valid. Arrays may contain object conditions; `dependsOn` arrays may also contain the legacy local string shorthand. Nested boolean expressions are not supported. These conditions affect **settings**, not Railroader's mod loader or any loaded asset packs.
 
 | Condition | Meaning |
 | --- | --- |
@@ -154,13 +159,16 @@ Integer settings require whole-number range and step values. Numeric defaults mu
 | `{ "mod": "otherauthor/other-map" }` | Other asset pack is currently loaded. |
 | `{ "mod": "otherauthor/other-map", "setting": "enable_extension" }` | Read a setting belonging to the other loaded pack. |
 | `{ "setting": "yard_size", "equals": "8" }` | Local setting is an exact choice value. `equals` also supports bool/numeric/string comparisons. |
+| `{ "setting": "yard_size", "notEquals": "none" }` | Match any declared yard-size option except `none`. |
 
-When `equals` is omitted on a setting reference, the setting must be a boolean and effectively `true`. The `equals` value must have a type matching the referenced setting. For `choice`, it must match a declared option value. For local conditions, invalid references or circular conditions reject that manifest. For cross-mod conditions, unavailable or incompatible setting references fail the comparison safely.
+When both `equals` and `notEquals` are omitted on a setting reference, the setting must be a boolean and effectively `true`. Set **either** `equals` **or** `notEquals`, never both. Comparison values must match the referenced setting's type; choice comparisons must name a declared option (including when using `notEquals`). `"none"` has no special framework meaning—it is a value defined by the mod author. Empty condition arrays are rejected.
+
+For local conditions, invalid references, invalid comparisons, and circular conditions reject that manifest. For cross-mod conditions, unavailable or incompatible setting references fail the comparison safely; a missing referenced setting does **not** count as a match for `notEquals`.
 
 **Cross-mod fallback:** If the referenced mod is *not loaded*, the condition is `false`. If it **is loaded but has no registered settings**, the condition is `true`, even if a `setting` was specified. If it does have registered settings but the named setting is missing, the condition is `false` (likely a typo). This rule is identical for `dependsOn` and `conflictsWith`—only the interpretation changes:
 
-- `dependsOn` is available if the condition **matches**.
-- `conflictsWith` is available if the condition **does not match**.
+- `dependsOn`: all declared conditions must **match**.
+- `conflictsWith`: none of the declared conditions may **match**.
 - With both on a setting, both rules must allow it.
 
 ### Examples
@@ -189,6 +197,30 @@ If `otherauthor/other-map` is loaded and uses Mod Settings, check `enable_connec
 
 A conflicting feature is disabled, not the entire mod. The framework does not toggle mod status, modify dependencies, or resolve load order.
 
+### Multiple conditions and a non-disabled choice
+
+A hump-yard interchange can require both the main yard and hump yard to have non-disabled configurations, and it can conflict with either of two competing features:
+
+```json
+{
+  "key": "enable_hump_interchange",
+  "label": "Use Hump Yard as Interchange",
+  "type": "bool",
+  "default": false,
+  "dependsOn": [
+    { "setting": "yard_size", "notEquals": "none" },
+    { "setting": "hump_yard_size", "notEquals": "none" }
+  ],
+  "conflictsWith": [
+    { "setting": "legacy_hump_layout" },
+    { "mod": "otherauthor/alternate-interchange", "setting": "enable_interchange" }
+  ],
+  "requiresReload": true
+}
+```
+
+Here `yard_size`, `hump_yard_size`, and `legacy_hump_layout` must be declared elsewhere in the **same** manifest; the other pack is illustrative. In an array, the first unsatisfied dependency or active conflict is displayed as the disabled control's explanation. Saved preferences remain untouched.
+
 ### Exclusive `choice` settings
 
 A `choice` allows exactly one option. The UI shows a dropdown; Relay receives the option's **string value**, not its label.
@@ -216,7 +248,7 @@ A `choice` allows exactly one option. The UI shows a dropdown; Relay receives th
 
 If a condition blocks a setting, the UI disables the control and explains why. The saved value in `ModSettings/<author>/<mod>.json` does **not** change. Relay reads `false` for blocked booleans and `disabledValue` for blocked choices. Conditions also use these effective values, so chained dependencies work as expected. Circular cross-mod references are treated as blocked.
 
-**Migration note:** Earlier 0.4.0 demos treated `dependsOn` with both `mod` and `setting` as a loaded-mod check plus a **local** setting check. It now checks the setting **inside the specified mod**. To retain both requirements, use a mod-only `dependsOn` and a local `conflictsWith` with `"equals": false`. Local-only and mod-only forms are unchanged; `schemaVersion` remains `1`.
+**Migration note:** Earlier 0.4.0 demos treated `dependsOn` with both `mod` and `setting` as a loaded-mod check plus a **local** setting check. It now checks the setting **inside the specified mod**. To retain both requirements, put the mod-only condition and the local setting condition in the same `dependsOn` array. Local-only and mod-only forms are unchanged; `schemaVersion` remains `1`.
 
 ## 5. Reading settings from Relay
 
@@ -324,6 +356,10 @@ The framework's native C# settings API remains available. `mapMod`, `dependsOn`,
 - [ ] Cross-mod setting condition follows the other mod's effective value when registered; when loaded with no registered settings, it falls back to loaded status.
 - [ ] A cross-mod reference to a missing key in a registered settings mod is treated as false, not an exception.
 - [ ] `conflictsWith` disables a feature when the conflict is active, without disabling either mod or erasing the saved value.
+- [ ] Single-condition manifests still work; empty arrays and malformed entries reject the manifest.
+- [ ] `dependsOn` arrays require **every** condition; `conflictsWith` arrays block on **any** matching condition.
+- [ ] `notEquals` matches a different declared choice, but not a missing or incompatible cross-mod setting.
+- [ ] A condition cannot declare both `equals` and `notEquals`; invalid local comparisons and cycles through array entries reject the manifest.
 - [ ] Choice dropdown persists its selected string, rejects out-of-range values, and only exposes one option at a time.
 - [ ] Conditional choices return their `disabledValue` while blocked and restore the original value afterward.
 - [ ] Local condition cycles reject registration; cross-mod condition cycles fail closed.
@@ -337,9 +373,9 @@ The framework's native C# settings API remains available. `mapMod`, `dependsOn`,
 ## 11. Known boundaries
 
 - Reload is **single-player only**; this implementation deliberately does not attempt multiplayer world reconstruction.
-- `dependsOn` and `conflictsWith` support one condition each on `bool`/`choice` feature settings. They do not support arbitrary `AND`/`OR` expressions; the mod-only requirement plus a local `equals: false` conflict can cover a common two-condition case.
+- `dependsOn` and `conflictsWith` accept a single condition or a flat array on `bool`/`choice` feature settings. Dependencies are AND; conflicts are OR. Nested or arbitrary Boolean expressions are not supported.
 - External requirements test whether a mod is **loaded/enabled**; they do not assert a minimum version of that mod. Use pack `Info.json` dependencies when hard version constraints matter.
 - The map-reload button is **manual**, available on a mod settings page with visible settings, and does not track a dirty/pending-changes flag.
-- Map features must be implemented in the pack's own Relay logic; this framework only supplies configuration and the save/reload operation.
+- Map mods still decide which fragments to load. The optional shared `sgtmoloch/mapcomposer` Relay module can assemble those fragments without copying its implementation into each map mod (see [Map Composer](Map-Composer.md)).
 - A minimal player-properties lifecycle guard prevents stale cleanup from removing newly registered player properties. Camera restoration itself is handled by Railroader's native persistence code.
 - API signatures and Harmony targets were inspected against **Railroader 0.6.2**; future game releases may require changes.

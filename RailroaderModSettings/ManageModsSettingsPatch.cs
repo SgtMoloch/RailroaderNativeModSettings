@@ -63,7 +63,10 @@ namespace RailroaderModSettings
 
             string identifier = row.Identifier;
             bool expanded = string.Equals(_expandedModIdentifier, identifier, StringComparison.OrdinalIgnoreCase);
-            Action rebuild = () => RebuildPreservingScroll(builder, onRebuild);
+            // Railroader 0.6.3 preserves the Manage Mods scroll position itself.
+            // Disable our legacy scroll preservation while testing the game behavior.
+            // Action rebuild = () => RebuildPreservingScroll(builder, onRebuild);
+            Action rebuild = onRebuild;
 
             AddClickableHeader(builder, "Settings", expanded, true, () =>
             {
@@ -390,6 +393,26 @@ namespace RailroaderModSettings
             return row;
         }
 
+        private static void AddBlockingReason(UIPanelBuilder builder, string? reason)
+        {
+            if (reason != null)
+            {
+                builder.AddLabel("<size=78%><color=#AAA69E>" +
+                    EscapeMarkup(reason) + "</color></size>").Width(190f);
+            }
+        }
+
+        private static void DisableBlockedRow(RectTransform row, string? reason)
+        {
+            if (reason == null)
+            {
+                return;
+            }
+            CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
+            group.interactable = false;
+            group.alpha = 0.6f;
+        }
+
         private static void RenderField(
             UIPanelBuilder builder,
             SettingsRegistration registration,
@@ -482,11 +505,7 @@ namespace RailroaderModSettings
                 bool isBlocked = blockingReason != null;
                 RectTransform row = AddSettingRow(builder, field, hBuilder =>
                 {
-                    if (isBlocked)
-                    {
-                        hBuilder.AddLabel("<size=78%><color=#AAA69E>" +
-                            EscapeMarkup(blockingReason!) + "</color></size>").Width(190f);
-                    }
+                    AddBlockingReason(hBuilder, blockingReason);
                     hBuilder.AddToggle(
                         () => !isBlocked && (bool)(field.GetValue(registration.Values) ?? false),
                         value =>
@@ -497,12 +516,7 @@ namespace RailroaderModSettings
                             }
                         }).Width(30f);
                 });
-                if (isBlocked)
-                {
-                    CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
-                    group.interactable = false;
-                    group.alpha = 0.6f;
-                }
+                DisableBlockedRow(row, blockingReason);
                 // Don't force 30px here; long labels were overlapping the next row.
                 LayoutElement rowHeight = row.GetComponent<LayoutElement>()
                     ?? row.gameObject.AddComponent<LayoutElement>();
@@ -524,14 +538,18 @@ namespace RailroaderModSettings
                 IReadOnlyList<SettingChoice> choices = field.Choices;
                 List<string> labels = choices.Select(choice => choice.Label).ToList();
                 string savedValue = field.GetValue(registration.Values) as string ?? "";
-                int selectedIndex = Math.Max(0, choices.ToList().FindIndex(choice => choice.Value == savedValue));
+                int selectedIndex = 0;
+                for (int i = 0; i < choices.Count; i++)
+                {
+                    if (choices[i].Value == savedValue)
+                    {
+                        selectedIndex = i;
+                        break;
+                    }
+                }
                 RectTransform row = AddSettingRow(builder, field, hBuilder =>
                 {
-                    if (blockingReason != null)
-                    {
-                        hBuilder.AddLabel("<size=78%><color=#AAA69E>" +
-                            EscapeMarkup(blockingReason) + "</color></size>").Width(190f);
-                    }
+                    AddBlockingReason(hBuilder, blockingReason);
                     hBuilder.AddDropdown(labels, selectedIndex, index =>
                     {
                         if (registration.GetBlockingConditionReason(field) == null &&
@@ -541,12 +559,7 @@ namespace RailroaderModSettings
                         }
                     }).Width(195f);
                 });
-                if (blockingReason != null)
-                {
-                    CanvasGroup group = row.gameObject.AddComponent<CanvasGroup>();
-                    group.interactable = false;
-                    group.alpha = 0.6f;
-                }
+                DisableBlockedRow(row, blockingReason);
                 return;
             }
 

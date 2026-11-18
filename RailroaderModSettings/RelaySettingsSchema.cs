@@ -134,9 +134,9 @@ namespace RailroaderModSettings
                     throw new FormatException("Options are only supported for choice settings: " + key);
                 }
 
-                field.DependsOnCondition = ReadCondition(entry["dependsOn"], key, "dependsOn");
-                field.ConflictsWithCondition = ReadCondition(entry["conflictsWith"], key, "conflictsWith");
-                if (field.DependsOnCondition != null || field.ConflictsWithCondition != null)
+                field.DependsOnConditions = ReadConditions(entry["dependsOn"], key, "dependsOn");
+                field.ConflictsWithConditions = ReadConditions(entry["conflictsWith"], key, "conflictsWith");
+                if (field.DependsOnConditions.Count > 0 || field.ConflictsWithConditions.Count > 0)
                 {
                     // Conditional choices need a safe fallback. Saved selections are preserved.
                     if (kind != "bool" && kind != "choice")
@@ -178,8 +178,10 @@ namespace RailroaderModSettings
             var byKey = fields.ToDictionary(f => f.Name, StringComparer.Ordinal);
             foreach (SettingField field in fields)
             {
-                ValidateLocalCondition(field, field.DependsOnCondition, byKey);
-                ValidateLocalCondition(field, field.ConflictsWithCondition, byKey);
+                foreach (SettingCondition condition in field.DependsOnConditions.Concat(field.ConflictsWithConditions))
+                {
+                    ValidateLocalCondition(field, condition, byKey);
+                }
             }
             foreach (SettingField field in fields)
             {
@@ -191,12 +193,26 @@ namespace RailroaderModSettings
             Defaults = defaults;
         }
 
-        private static SettingCondition? ReadCondition(JToken? token, string key, string name)
+        private static IReadOnlyList<SettingCondition> ReadConditions(JToken? token, string key, string name)
         {
             if (token == null)
             {
-                return null;
+                return Array.Empty<SettingCondition>();
             }
+            if (token is JArray entries)
+            {
+                if (entries.Count == 0)
+                {
+                    throw new FormatException("Setting '" + key + "': " + name + " cannot be an empty array.");
+                }
+                return entries.Select(entry => ReadCondition(entry, key, name)).ToArray();
+            }
+            // The original single-condition form remains supported.
+            return new[] { ReadCondition(token, key, name) };
+        }
+
+        private static SettingCondition ReadCondition(JToken token, string key, string name)
+        {
             if (name == "dependsOn" && token.Type == JTokenType.String)
             {
                 string? local = token.Value<string>();
@@ -204,42 +220,81 @@ namespace RailroaderModSettings
                 {
                     throw new FormatException("Setting '" + key + "': empty dependsOn key.");
                 }
-                return new SettingCondition(null, local, null, false);
+                return new SettingCondition(null, local, null, false, false);
             }
             if (!(token is JObject entry) || entry.Properties().Any(prop =>
-                prop.Name != "mod" && prop.Name != "setting" && prop.Name != "equals"))
+                prop.Name != "mod" && prop.Name != "setting" &&
+                prop.Name != "equals" && prop.Name != "notEquals"))
             {
                 throw new FormatException("Setting '" + key + "': " + name +
-                    " must be an object with mod, setting and optional equals.");
+                    " must contain mod, setting, and optionally equals or notEquals.");
             }
             JToken? mod = entry["mod"];
             JToken? setting = entry["setting"];
             JToken? equals = entry["equals"];
-            if ((mod == null && setting == null) ||
-                (mod != null && (mod.Type != JTokenType.String ||
-                    !IsValidModIdentifier(mod.Value<string>() ?? ""))) ||
-                (setting != null && (setting.Type != JTokenType.String ||
-                    string.IsNullOrWhiteSpace(setting.Value<string>()) ||
-                    (mod == null && !IsValidKey(setting.Value<string>() ?? "")))) ||
-                (equals != null && setting == null) ||
-                (equals != null && equals.Type != JTokenType.Boolean &&
-                    equals.Type != JTokenType.String && equals.Type != JTokenType.Integer &&
-                    equals.Type != JTokenType.Float))
+            JToken? notEquals = entry["notEquals"];
+            if ((equals != null && notEquals != null) ||
+                !HasValidConditionTarget(mod, setting) ||
+                !HasValidComparison(setting, equals ?? notEquals))
             {
                 throw new FormatException("Setting '" + key + "': invalid " + name + " condition.");
             }
-            object? expected = equals == null ? null : equals.Type == JTokenType.Boolean
-                ? (object)equals.Value<bool>() : equals.Type == JTokenType.String
-                ? equals.Value<string>() : equals.Type == JTokenType.Integer
-                ? equals.Value<long>() : (object)equals.Value<double>();
+            JToken? comparison = equals ?? notEquals;
             return new SettingCondition(mod?.Value<string>(), setting?.Value<string>(),
-                expected, equals != null);
+                ReadExpectedValue(comparison), comparison != null, notEquals != null);
         }
 
-        private static void ValidateLocalCondition(SettingField child, SettingCondition? condition,
+        private static bool HasValidConditionTarget(JToken? mod, JToken? setting)
+        {
+            if (mod == null && setting == null)
+            {
+                return false;
+            }
+            if (mod != null && (mod.Type != JTokenType.String ||
+                !IsValidModIdentifier(mod.Value<string>() ?? "")))
+            {
+                return false;
+            }
+            if (setting != null && (setting.Type != JTokenType.String ||
+                string.IsNullOrWhiteSpace(setting.Value<string>()) ||
+                (mod == null && !IsValidKey(setting.Value<string>() ?? ""))))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        private static bool HasValidComparison(JToken? setting, JToken? comparison)
+        {
+            if (comparison == null)
+            {
+                return true;
+            }
+            return setting != null && (comparison.Type == JTokenType.Boolean ||
+                comparison.Type == JTokenType.String || comparison.Type == JTokenType.Integer ||
+                comparison.Type == JTokenType.Float);
+        }
+
+        private static object? ReadExpectedValue(JToken? comparison)
+        {
+            if (comparison == null)
+            {
+                return null;
+            }
+            switch (comparison.Type)
+            {
+                case JTokenType.Boolean: return comparison.Value<bool>();
+                case JTokenType.String: return comparison.Value<string>();
+                case JTokenType.Integer: return comparison.Value<long>();
+                case JTokenType.Float: return comparison.Value<double>();
+                default: throw new ArgumentException("Unsupported comparison value.", nameof(comparison));
+            }
+        }
+
+        private static void ValidateLocalCondition(SettingField child, SettingCondition condition,
             IReadOnlyDictionary<string, SettingField> fields)
         {
-            if (condition?.Mod != null || condition?.Setting == null)
+            if (condition.Mod != null || condition.Setting == null)
             {
                 return;
             }
@@ -249,11 +304,11 @@ namespace RailroaderModSettings
             }
             if (!condition.HasExpected && parent.ValueType != typeof(bool))
             {
-                throw new FormatException("Setting '" + child.Name + "' needs equals for non-boolean setting '" + parent.Name + "'.");
+                throw new FormatException("Setting '" + child.Name + "' needs equals or notEquals for non-boolean setting '" + parent.Name + "'.");
             }
             if (condition.HasExpected && !IsComparable(parent, condition.Expected))
             {
-                throw new FormatException("Setting '" + child.Name + "' has an invalid equals value for '" + parent.Name + "'.");
+                throw new FormatException("Setting '" + child.Name + "' has an invalid comparison value for '" + parent.Name + "'.");
             }
         }
 
@@ -283,9 +338,9 @@ namespace RailroaderModSettings
             {
                 throw new FormatException("Circular condition involving '" + field.Name + "'.");
             }
-            foreach (SettingCondition? condition in new[] { field.DependsOnCondition, field.ConflictsWithCondition })
+            foreach (SettingCondition condition in field.DependsOnConditions.Concat(field.ConflictsWithConditions))
             {
-                if (condition?.Setting != null && condition.Mod == null)
+                if (condition.Setting != null && condition.Mod == null)
                 {
                     Visit(fields[condition.Setting], fields, visiting, complete);
                 }

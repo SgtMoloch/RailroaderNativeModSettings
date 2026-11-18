@@ -47,8 +47,8 @@ namespace RailroaderModSettings
         public string Section { get; }
         public IReadOnlyList<ModSettingsGroupInfo> Groups { get; }
         public Type ValueType { get; }
-        internal SettingCondition? DependsOnCondition { get; set; }
-        internal SettingCondition? ConflictsWithCondition { get; set; }
+        internal IReadOnlyList<SettingCondition> DependsOnConditions { get; set; } = Array.Empty<SettingCondition>();
+        internal IReadOnlyList<SettingCondition> ConflictsWithConditions { get; set; } = Array.Empty<SettingCondition>();
         internal IReadOnlyList<SettingChoice>? Choices { get; set; }
         internal string? DisabledChoiceValue { get; set; }
 
@@ -141,13 +141,16 @@ namespace RailroaderModSettings
         internal string? Setting { get; }
         internal object? Expected { get; }
         internal bool HasExpected { get; }
+        internal bool NegateComparison { get; }
 
-        internal SettingCondition(string? mod, string? setting, object? expected, bool hasExpected)
+        internal SettingCondition(string? mod, string? setting, object? expected,
+            bool hasExpected, bool negateComparison)
         {
             Mod = mod;
             Setting = setting;
             Expected = expected;
             HasExpected = hasExpected;
+            NegateComparison = negateComparison;
         }
     }
 
