@@ -23,9 +23,6 @@ namespace RailroaderModSettings
         // Top-level sections and nested groups need separate expansion states.
         private static readonly HashSet<string> ExpandedSections =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // UIPanelBuilder doesn't expose its container. Needed to find the scroll list.
-        private static readonly FieldInfo? BuilderContainerField =
-            AccessTools.Field(typeof(UIPanelBuilder), "_container");
 
         internal static void ResetViewState()
         {
@@ -63,60 +60,18 @@ namespace RailroaderModSettings
 
             string identifier = row.Identifier;
             bool expanded = string.Equals(_expandedModIdentifier, identifier, StringComparison.OrdinalIgnoreCase);
-            // Railroader 0.6.3 preserves the Manage Mods scroll position itself.
-            // Disable our legacy scroll preservation while testing the game behavior.
-            // Action rebuild = () => RebuildPreservingScroll(builder, onRebuild);
-            Action rebuild = onRebuild;
 
             AddClickableHeader(builder, "Settings", expanded, true, () =>
             {
                 ModKeybindCapture.Cancel(rebuild: false);
                 _expandedModIdentifier = expanded ? null : identifier;
-                rebuild();
+                onRebuild();
             });
 
             if (expanded)
             {
-                RenderSettings(builder, registration, rebuild);
+                RenderSettings(builder, registration, onRebuild);
             }
-        }
-
-        // The game destroys the list on rebuild. Keep its scroll offset around.
-        private static void RebuildPreservingScroll(UIPanelBuilder builder, Action onRebuild)
-        {
-            ManageModsMenu? menu = UnityEngine.Object.FindFirstObjectByType<ManageModsMenu>();
-            if (menu == null)
-            {
-                onRebuild();
-                return;
-            }
-
-            var container = BuilderContainerField?.GetValue(builder) as RectTransform;
-            ScrollRect? scroll = null;
-            // Keybind callbacks can outlive their original builder container.
-            if (container != null)
-            {
-                scroll = container.GetComponentInParent<ScrollRect>();
-            }
-            if (scroll == null || !scroll.vertical)
-            {
-                scroll = menu.GetComponentsInChildren<ScrollRect>(true)
-                    .FirstOrDefault(s => s.vertical && s.isActiveAndEnabled);
-            }
-            if (scroll == null || scroll.content == null)
-            {
-                onRebuild();
-                return;
-            }
-
-            ModSettingsScrollRestorer restorer = menu.GetComponent<ModSettingsScrollRestorer>();
-            if (restorer == null)
-            {
-                restorer = menu.gameObject.AddComponent<ModSettingsScrollRestorer>();
-            }
-            restorer.Capture(scroll);
-            onRebuild();
-            restorer.RestoreAfterRebuild();
         }
 
         private static void RenderSettings(
@@ -694,81 +649,4 @@ namespace RailroaderModSettings
         }
     }
 
-    // Lives on the menu so a rebuilt list doesn't destroy our scroll state.
-    public sealed class ModSettingsScrollRestorer : MonoBehaviour
-    {
-        private ScrollRect? _scroll;
-        private int _scrollIndex;
-        private float _offsetFromTop;
-        private int _framesRemaining;
-
-        internal void Capture(ScrollRect scroll)
-        {
-            Canvas.ForceUpdateCanvases();
-            ScrollRect[] scrolls = GetComponentsInChildren<ScrollRect>(true)
-                .Where(s => s.vertical).ToArray();
-            // The old ScrollRect may get destroyed; keep its index to find the replacement.
-            _scrollIndex = Array.IndexOf(scrolls, scroll);
-            _scroll = scroll;
-            float height = Mathf.Max(0f, scroll.content.rect.height - ViewportHeight(scroll));
-            _offsetFromTop = (1f - scroll.verticalNormalizedPosition) * height;
-            _framesRemaining = 0;
-        }
-
-        internal void RestoreAfterRebuild()
-        {
-            // ContentSizeFitter may update again after the first layout frame.
-            _framesRemaining = 2;
-            Restore();
-        }
-
-        private void LateUpdate()
-        {
-            if (_framesRemaining > 0)
-            {
-                Restore();
-                _framesRemaining--;
-            }
-        }
-
-        private void Restore()
-        {
-            ScrollRect? scroll = _scroll;
-            if (scroll == null)
-            {
-                ScrollRect[] scrolls = GetComponentsInChildren<ScrollRect>(true)
-                    .Where(s => s.vertical).ToArray();
-                if (_scrollIndex < 0 || _scrollIndex >= scrolls.Length)
-                {
-                    _framesRemaining = 0;
-                    return;
-                }
-                scroll = scrolls[_scrollIndex];
-                _scroll = scroll;
-            }
-            if (scroll.content == null)
-            {
-                return;
-            }
-
-            Canvas.ForceUpdateCanvases();
-            float height = Mathf.Max(0f, scroll.content.rect.height - ViewportHeight(scroll));
-            scroll.StopMovement();
-            scroll.verticalNormalizedPosition = height > 0f
-                ? 1f - Mathf.Clamp01(_offsetFromTop / height)
-                : 1f;
-        }
-
-        private void OnDisable()
-        {
-            _framesRemaining = 0;
-        }
-
-        private static float ViewportHeight(ScrollRect scroll)
-        {
-            return scroll.viewport != null
-                ? scroll.viewport.rect.height
-                : ((RectTransform)scroll.transform).rect.height;
-        }
-    }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Game;
 using Game.Scripting;
 using Game.Scripting.Modding;
 using HarmonyLib;
@@ -28,6 +29,29 @@ namespace RailroaderModSettings
                 {
                     string key = RequireKey(args[0]);
                     return Value.Bool(FindField(GetCurrentPackId(), key) != null);
+                })
+                // Map composition scripts run for every enabled pack. Limit their data
+                // to the map definition that is actually active (map, layer or patch).
+                .DefineFunction("mapIsApplied", 1, args =>
+                {
+                    string identifier = RequireMapIdentifier(args[0]);
+
+                    bool applied = string.Equals(
+                        ActiveMapDefinition.Identifier, identifier, StringComparison.Ordinal);
+
+                    if (!applied)
+                    {
+                        applied = ActiveMapDefinition.MapLayerIdentifiers.Contains(
+                            identifier, StringComparer.Ordinal);
+                    }
+
+                    if (!applied)
+                    {
+                        applied = ActiveMapDefinition.AppliedPatchIdentifiers.Contains(
+                            identifier, StringComparer.Ordinal);
+                    }
+
+                    return Value.Bool(applied);
                 })
                 .DefineFunction("read", 1, args =>
                 {
@@ -59,6 +83,17 @@ namespace RailroaderModSettings
                 throw new ArgumentException("A setting key must be a non-empty string.");
             }
             return key.AsString();
+        }
+
+        private static string RequireMapIdentifier(Value identifier)
+        {
+            if (identifier.Type != Relay.ValueType.String
+                || string.IsNullOrWhiteSpace(identifier.AsString()))
+            {
+                throw new ArgumentException("A map definition identifier must be a non-empty string.");
+            }
+
+            return identifier.AsString();
         }
 
         private static string GetCurrentPackId()

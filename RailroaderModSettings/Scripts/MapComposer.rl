@@ -1,3 +1,5 @@
+import modsettings
+
 // Shared Map Composer module, exported by sgtmoloch/mod-settings.
 // The caller supplies pack-local file loading and effective setting reads.
 // Only explicitly configured ID arrays append; other arrays replace normally.
@@ -77,9 +79,20 @@ func mapComposerPruneSpans(data, patch) {
                 }
             }
             if !industry.has("components") || !(industry["components"] is Dictionary) { continue }
-            for componentId in industry["components"].keys() {
-                var component = industry["components"][componentId]
+            var components = industry["components"]
+            var removedComponents = []
+            for componentId in components.keys() {
+                var component = components[componentId]
                 if !(component is Dictionary) { continue }
+
+                // Only remove a component if pruning makes its existing track
+                // spans unusable. Leave already-empty or spanless definitions
+                // alone so we do not hide unrelated authoring mistakes.
+                var hadTrackSpans = false
+                if component.has("trackSpans") && component["trackSpans"] is Array {
+                    hadTrackSpans = component["trackSpans"].count > 0
+                }
+
                 // Teleport loaders additionally use inputSpans/outputSpans.
                 for property in ["trackSpans", "inputSpans", "outputSpans"] {
                     if !component.has(property) || !(component[property] is Array) { continue }
@@ -89,6 +102,18 @@ func mapComposerPruneSpans(data, patch) {
                     }
                     component[property] = kept
                 }
+
+                // Railroader warns about non-formulaic industry components
+                // with no track spans. If an optional track is disabled, the
+                // matching component should be absent instead of unusable.
+                var isFormulaic = component.has("kind") && component["kind"] == "FormulaicIndustryComponent"
+                if hadTrackSpans && !isFormulaic && component["trackSpans"].count == 0 {
+                    removedComponents.add(componentId)
+                }
+            }
+            // Do not modify the dictionary while iterating its keys.
+            for componentId in removedComponents {
+                components.remove(componentId)
             }
         }
     }
@@ -138,6 +163,17 @@ export func compose(map, manifest, loadFile, readSetting) {
     if !(manifest is Dictionary) || !manifest.has("schemaVersion") || manifest["schemaVersion"] != 1 {
         throw "MapComposer: invalid MapComposition.json schemaVersion"
     }
+    // 0.6.3 executes every enabled Data.rl on every map, even when its native
+    // patch was not selected. Only compose against the intended Map definition.
+    // Old schema-v1 manifests without mapDefinition retain 0.4.0 behavior.
+    if manifest.has("mapDefinition") {
+        var definition = manifest["mapDefinition"]
+        if !(definition is String) || definition == "" {
+            throw "MapComposer: mapDefinition must be a non-empty map identifier"
+        }
+        if !modsettings.mapIsApplied(definition) { return }
+    }
+
     if !manifest.has("base") || !(manifest["base"] is String) {
         throw "MapComposer: missing base JSON file path"
     }

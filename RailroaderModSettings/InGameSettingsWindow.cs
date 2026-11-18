@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using UI.Builder;
 using UI.Windows;
 using UnityEngine;
@@ -13,6 +14,9 @@ namespace RailroaderModSettings
     {
         private const string WindowId = "sgtmoloch.mod-settings.window";
         private const string FrameworkModId = "sgtmoloch/mod-settings";
+        // Reflection is needed only for the Ctrl+F10 window's scroll restoration.
+        private static readonly FieldInfo? BuilderContainerField =
+            typeof(UIPanelBuilder).GetField("_container", BindingFlags.Instance | BindingFlags.NonPublic);
         private static FrameworkPreferences? _preferences;
 
         internal static ModKeyBinding? ToggleKeybinding => _preferences?.ToggleWindow;
@@ -122,9 +126,14 @@ namespace RailroaderModSettings
             }
         }
 
+        private static RectTransform? GetBuilderContainer(UIPanelBuilder builder)
+        {
+            return BuilderContainerField?.GetValue(builder) as RectTransform;
+        }
+
         private static void RefreshPreservingScroll(UIPanelBuilder builder)
         {
-            RectTransform? container = ManageModsSettingsPatch.GetBuilderContainer(builder);
+            RectTransform? container = GetBuilderContainer(builder);
             ScrollRect? scroll = container != null ? container.GetComponentInParent<ScrollRect>() : null;
             if (scroll != null && scroll.content != null)
             {
@@ -183,7 +192,7 @@ namespace RailroaderModSettings
                 ManageModsSettingsPatch.RenderSettingsInGame(page, registration,
                     () => RefreshPreservingScroll(page));
 
-                RectTransform? container = ManageModsSettingsPatch.GetBuilderContainer(page);
+                RectTransform? container = GetBuilderContainer(page);
                 ScrollRect? scroll = container != null ? container.GetComponentInParent<ScrollRect>() : null;
                 if (scroll != null)
                 {
@@ -204,11 +213,6 @@ namespace RailroaderModSettings
     // Both menus call the same settings renderer.
     public static partial class ManageModsSettingsPatch
     {
-        internal static RectTransform? GetBuilderContainer(UIPanelBuilder builder)
-        {
-            return BuilderContainerField?.GetValue(builder) as RectTransform;
-        }
-
         // Hosts and clients share the same renderer; host-only filtering happens there.
         public static void RenderSettingsInGame(
             UIPanelBuilder builder, SettingsRegistration registration, Action rebuild)
