@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Model.Database;
 using UI.Builder;
 using UI.Windows;
 using UnityEngine;
@@ -25,6 +26,21 @@ namespace RailroaderModSettings
         // Use pixels from the top. Normalized scroll positions shift as sections grow.
         private static float? _pendingScrollOffset;
         private static string? _displayedMod;
+
+        // Mods without settings can still appear here if their DLL opts in to reload.
+        private sealed class ModPage
+        {
+            public string Identifier { get; }
+            public string DisplayName { get; }
+            public SettingsRegistration? Settings { get; }
+
+            public ModPage(string identifier, string displayName, SettingsRegistration? settings)
+            {
+                Identifier = identifier;
+                DisplayName = displayName;
+                Settings = settings;
+            }
+        }
 
         internal static bool IsOpen
         {
@@ -153,44 +169,78 @@ namespace RailroaderModSettings
 
         private static void BuildWindow(UIPanelBuilder builder)
         {
-            List<SettingsRegistration> registrations = SettingsRegistry.Registrations
+            List<ModPage> pages = SettingsRegistry.Registrations
                 .Where(registration => registration.Fields.Count > 0)
+                .Select(registration => new ModPage(
+                    registration.ModIdentifier, registration.DisplayName, registration))
                 .ToList();
-            if (registrations.Count == 0)
+
+            // A DLL can opt in to reload without registering any settings.
+            AssetPackManager? manager = AssetPackManager.Shared;
+            if (manager != null)
             {
-                builder.AddLabel("No mod settings are available for this session.");
+                foreach (AssetPackManager.PackEntry pack in manager.OrderedPacks)
+                {
+                    string identifier = pack.Info.Identifier;
+                    if (!pages.Any(page => string.Equals(page.Identifier, identifier,
+                            StringComparison.OrdinalIgnoreCase)) &&
+                        DeveloperHotReload.IsEligible(identifier))
+                    {
+                        pages.Add(new ModPage(identifier, pack.Info.Name ?? identifier, null));
+                    }
+                }
+            }
+
+            pages = pages.OrderBy(page => page.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+            if (pages.Count == 0)
+            {
+                builder.AddLabel("No mod settings or reloadable mods are available for this session.");
                 return;
             }
 
-            List<UIPanelBuilder.ListItem<SettingsRegistration>> items = registrations
-                .Select(registration => new UIPanelBuilder.ListItem<SettingsRegistration>(
-                    registration.ModIdentifier, registration, "Mods", registration.DisplayName))
+            List<UIPanelBuilder.ListItem<ModPage>> items = pages
+                .Select(page => new UIPanelBuilder.ListItem<ModPage>(
+                    page.Identifier, page, "Mods", page.DisplayName))
                 .ToList();
             if (Selected.Value == null ||
-                !registrations.Any(registration =>
-                    string.Equals(registration.ModIdentifier, Selected.Value, StringComparison.OrdinalIgnoreCase)))
+                !pages.Any(page => string.Equals(page.Identifier, Selected.Value,
+                    StringComparison.OrdinalIgnoreCase)))
             {
-                Selected.Value = registrations[0].ModIdentifier;
+                Selected.Value = pages[0].Identifier;
             }
 
-            builder.AddListDetail<SettingsRegistration>(items, Selected, BuildDetail, 205f);
+            builder.AddListDetail<ModPage>(items, Selected, BuildDetail, 205f);
         }
 
-        private static void BuildDetail(UIPanelBuilder builder, SettingsRegistration registration)
+        private static void BuildDetail(UIPanelBuilder builder, ModPage mod)
         {
-            if (registration == null) return;
-            if (!string.Equals(_displayedMod, registration.ModIdentifier, StringComparison.OrdinalIgnoreCase))
+            if (mod == null)
             {
-                // Don't carry the previous mod's scroll position into the new page.
+                return;
+            }
+
+            if (!string.Equals(_displayedMod, mod.Identifier, StringComparison.OrdinalIgnoreCase))
+            {
+                // Don't carry scroll state or keybind capture to another mod's page.
                 _pendingScrollOffset = null;
-                _displayedMod = registration.ModIdentifier;
+                _displayedMod = mod.Identifier;
                 ModKeybindCapture.Cancel(rebuild: false);
             }
 
             builder.VScrollView(page =>
             {
-                ManageModsSettingsPatch.RenderSettingsInGame(page, registration,
+                ManageModsSettingsPatch.RenderDeveloperHotReload(page, mod.Identifier,
                     () => RefreshPreservingScroll(page));
+
+                if (mod.Settings != null)
+                {
+                    ManageModsSettingsPatch.RenderSettingsInGame(page, mod.Settings,
+                        () => RefreshPreservingScroll(page));
+                }
+                else
+                {
+                    page.AddLabel("This mod has no registered settings.");
+                }
 
                 RectTransform? container = GetBuilderContainer(page);
                 ScrollRect? scroll = container != null ? container.GetComponentInParent<ScrollRect>() : null;

@@ -52,6 +52,8 @@ namespace RailroaderModSettings
         [HarmonyPostfix]
         private static void AfterRenderRow(UIPanelBuilder builder, Action onRebuild, ModRow row)
         {
+            RenderDeveloperHotReload(builder, row.Identifier, onRebuild, indent: true);
+
             SettingsRegistration? registration = SettingsRegistry.Get(row.Identifier);
             if (registration == null || registration.Fields.Count == 0)
             {
@@ -71,6 +73,47 @@ namespace RailroaderModSettings
             if (expanded)
             {
                 RenderSettings(builder, registration, onRebuild);
+            }
+        }
+
+        // Available in Manage Mods and in the Ctrl+F10 window. Only DLL mods that
+        // opt in via assembly metadata are eligible; the framework cannot reload itself.
+        internal static void RenderDeveloperHotReload(
+            UIPanelBuilder builder, string identifier, Action rebuild, bool indent = false)
+        {
+            if (!DeveloperHotReload.IsEligible(identifier))
+            {
+                return;
+            }
+
+            builder.HStack(hBuilder =>
+            {
+                hBuilder.ConfigureLayout(8f);
+                if (indent)
+                {
+                    hBuilder.Spacer(20f);
+                }
+
+                hBuilder.AddLabel("<size=80%><color=#AAA69E>Developer hot reload (experimental)</color></size>")
+                    .FlexibleWidth();
+                hBuilder.AddButtonCompact("Reload", () =>
+                {
+                    ModKeybindCapture.Cancel(rebuild: false);
+                    if (DeveloperHotReload.TryReload(identifier, out string message))
+                    {
+                        rebuild();
+                    }
+                    else
+                    {
+                        ModalAlertController.PresentOkay("Hot Reload Failed", message);
+                    }
+                }).Width(80f);
+            });
+
+            string? lastResult = DeveloperHotReload.GetLastResult(identifier);
+            if (lastResult != null)
+            {
+                builder.AddLabel("<size=78%><color=#AAA69E>" + lastResult + "</color></size>");
             }
         }
 

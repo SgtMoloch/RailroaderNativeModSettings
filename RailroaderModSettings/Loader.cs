@@ -49,6 +49,7 @@ namespace RailroaderModSettings
             _harmony = null;
             ManageModsSettingsPatch.ResetViewState();
             SettingsRegistry.Clear();
+            DeveloperHotReload.Reset();
             LogInfo("Unloaded.");
             _context = null;
         }
